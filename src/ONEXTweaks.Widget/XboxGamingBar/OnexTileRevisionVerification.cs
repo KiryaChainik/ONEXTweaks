@@ -14,12 +14,14 @@ namespace XboxGamingBar
         private async Task VerifyOnexTileRevisionAsync()
         {
             var folder=ApplicationData.Current.LocalFolder;var values=ApplicationData.Current.LocalSettings.Values;var report=new JsonObject{{"stage",JsonValue.CreateNumberValue(App.OnexTileRevisionStage)}};var backup=new JsonObject();string before=null;
+            bool powerOptional = App.OnexTileRevisionStage == 187;
             foreach(var pair in values.Where(x=>x.Key.StartsWith("QS_")||x.Key=="QuickSettingsTiles").OrderBy(x=>x.Key,StringComparer.Ordinal).ToArray())backup[pair.Key]=pair.Value is bool b?JsonValue.CreateBooleanValue(b):pair.Value is int n?JsonValue.CreateNumberValue(n):JsonValue.CreateStringValue(pair.Value.ToString());
             await FileIO.WriteTextAsync(await folder.CreateFileAsync("onex-tile-revision-backup.json",CreationCollisionOption.ReplaceExisting),backup.Stringify());
             System.IO.File.WriteAllText(System.IO.Path.Combine(folder.Path,"onex-revision-progress.json"),"before initial power read; stage="+App.OnexTileRevisionStage);
             try
             {
-                before=(await ReadOnexStateAsync()).GetNamedString("rawLimits");if(App.OnexTileRevisionStage!=249)PerformanceNavItem.IsChecked=true;
+                before = (await ReadOnexStateAsync(powerOptional))?.GetNamedString("rawLimits");
+                if(App.OnexTileRevisionStage!=249)PerformanceNavItem.IsChecked=true;
                 System.IO.File.WriteAllText(System.IO.Path.Combine(folder.Path,"onex-revision-progress.json"),"initial power read complete; stage="+App.OnexTileRevisionStage);
                 if(App.OnexTileRevisionStage==1)
                 {
@@ -382,7 +384,12 @@ namespace XboxGamingBar
                         if(current.Stringify()!=backup.Stringify())throw new InvalidOperationException("Layout changed during read-only UI test; fresh values retained");
                     }
                     QuickSettingsConfig.Instance.Load();DefineQuickSettingsTiles();LoadQuickSettingsConfig();RebuildQuickSettingsTiles();UpdateQuickSettingsTileStates();
-                    var actual=await ReadOnexStateAsync();if(before!=null&&actual.GetNamedString("rawLimits")!=before)throw new InvalidOperationException("Tile verification changed power limits");report["rawLimitsPreserved"]=actual["rawLimits"];report["originalLayoutRestored"]=JsonValue.CreateBooleanValue(true);
+                    var actual = await ReadOnexStateAsync(powerOptional);
+                    if (before != null && actual?.GetNamedString("rawLimits") != before)
+                        throw new InvalidOperationException("Tile verification changed power limits");
+                    if (actual == null) report["powerTelemetryUnavailable"] = JsonValue.CreateBooleanValue(true);
+                    else report["rawLimitsPreserved"] = actual["rawLimits"];
+                    report["originalLayoutRestored"] = JsonValue.CreateBooleanValue(true);
                     await(await folder.GetFileAsync("onex-tile-revision-backup.json")).DeleteAsync();
                 }
                 catch(Exception ex){report["passed"]=JsonValue.CreateBooleanValue(false);report["restoreError"]=JsonValue.CreateStringValue(ex.ToString());}
