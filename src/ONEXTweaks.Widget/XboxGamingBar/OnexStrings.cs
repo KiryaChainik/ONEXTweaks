@@ -32,6 +32,19 @@ namespace XboxGamingBar
             try { return string.Format(culture, Get(source), arguments); }
             catch (FormatException) { return string.Format(CultureInfo.InvariantCulture, source, arguments); }
         }
+        private static readonly string[] BridgeMessagePrefixes = {
+            "Подключено, но Windows не сохранила сеть: ", "Настройки таймера сброшены: ",
+            "Не удалось вернуть яркость: ", "Не удалось выключить консоль: "
+        };
+        internal static string BridgeMessage(string source)
+        {
+            string translated = Get(source);
+            if (source == null || translated != source) return translated;
+            foreach (string prefix in BridgeMessagePrefixes)
+                if (source.StartsWith(prefix, StringComparison.Ordinal))
+                    return Format(prefix + "{0}", source.Substring(prefix.Length));
+            return translated;
+        }
         // The component manager keeps canonical protocol values. Translate only
         // its known presentation messages at the widget boundary, never its JSON.
         internal static string ComponentMessage(string source)

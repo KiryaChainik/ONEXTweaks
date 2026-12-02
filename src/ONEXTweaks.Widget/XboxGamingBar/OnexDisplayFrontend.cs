@@ -15,7 +15,7 @@ namespace XboxGamingBar
 {
     public sealed partial class GamingWidget
     {
-        private static string OnexDisplayText(JsonObject value,string name,string fallback="")=>value!=null&&value.TryGetValue(name,out var field)&&field.ValueType==JsonValueType.String?field.GetString():fallback;
+        private static string OnexDisplayText(JsonObject value,string name,string fallback="")=>value!=null&&value.TryGetValue(name,out var field)&&field.ValueType==JsonValueType.String?OnexStrings.Get(field.GetString()):fallback;
         private static JsonObject OnexDisplayObject(JsonObject value,string name)=>value!=null&&value.TryGetValue(name,out var field)&&field.ValueType==JsonValueType.Object?field.GetObject():null;
         private JsonObject _onexDisplayState;
         private bool _onexDisplayWired,_onexDisplaySyncing,_onexDisplayBusy;

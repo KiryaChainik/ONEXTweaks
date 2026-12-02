@@ -185,7 +185,7 @@ namespace XboxGamingBar
                 }
                 await RefreshOnexBluetoothAsync(true);
             }
-            catch(Exception error){if(_onexBluetoothWindowOpen&&generation==_onexBluetoothWindowGeneration)_onexBluetoothWindowError=error.Message;}
+            catch(Exception error){if(_onexBluetoothWindowOpen&&generation==_onexBluetoothWindowGeneration)_onexBluetoothWindowError=OnexStrings.BridgeMessage(error.Message);}
             finally{if(generation==_onexBluetoothWindowGeneration){_onexBluetoothWindowBusy=false;if(_onexBluetoothWindowOpen){_onexBluetoothConfirmCard.Visibility=Visibility.Collapsed;UpdateOnexBluetoothWindow();try{await SetOnexBluetoothOverlayAsync(true);}catch(Exception error){Logger.Warn("ONEX Bluetooth return: "+error.Message);}}}}
         }
         private void ShowOnexBluetoothDeviceMenu(BluetoothWindowRow row)
@@ -194,7 +194,7 @@ namespace XboxGamingBar
             {
                 if(_onexBluetoothWindowBusy)return;_onexBluetoothWindowBusy=true;UpdateOnexBluetoothWindow();
                 try{string confirmed=await ConfirmOnexBluetoothAsync(global::XboxGamingBar.OnexStrings.Get("Удалить сопряжение с «")+BluetoothName(row.Device)+global::XboxGamingBar.OnexStrings.Get("»? Для следующего подключения понадобится сопряжение заново."),null,false);if(confirmed!=null){ReleaseOnexBluetoothConnections(row.Physical,row.Device);var result=await row.Device.Pairing.UnpairAsync();if(result.Status!=DeviceUnpairingResultStatus.Unpaired&&result.Status!=DeviceUnpairingResultStatus.AlreadyUnpaired)throw new InvalidOperationException(global::XboxGamingBar.OnexStrings.Format("Windows не удалила сопряжение: {0}",result.Status));await RefreshOnexBluetoothAsync(true);}}
-                catch(Exception error){_onexBluetoothWindowError=error.Message;}
+                catch(Exception error){_onexBluetoothWindowError=OnexStrings.BridgeMessage(error.Message);}
                 finally{_onexBluetoothWindowBusy=false;if(_onexBluetoothWindowOpen)UpdateOnexBluetoothWindow();}
             };menu.Items.Add(forget);menu.ShowAt(row.Item);
         }

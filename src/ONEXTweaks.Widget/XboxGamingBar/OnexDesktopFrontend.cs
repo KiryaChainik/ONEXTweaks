@@ -17,7 +17,7 @@ namespace XboxGamingBar
         private string _onexCloseTargetToken;
         private void ShowOnexDesktopStatus(string message)
         {
-            OnexDesktopStatus.Text=OnexStrings.Get(message)??"";
+            OnexDesktopStatus.Text=OnexStrings.BridgeMessage(message)??"";
             OnexDesktopStatus.Visibility=string.IsNullOrEmpty(message)?Visibility.Collapsed:Visibility.Visible;
         }
         private async Task ConfirmOnexCloseWindowAsync()

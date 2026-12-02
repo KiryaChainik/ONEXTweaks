@@ -82,7 +82,8 @@
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <Grid.Children>
-                                        <Rectangle x:Name="HorizontalTrackRect" Height="8" RadiusX="4" RadiusY="4" Fill="{StaticResource OnexInactiveSliderTrackBrush}" VerticalAlignment="Center" Grid.ColumnSpan="3" />
+                                        <!-- Native thumb travel ends 16 DIPs before the far edge of this template. -->
+                                        <Rectangle x:Name="HorizontalTrackRect" Height="8" RadiusX="4" RadiusY="4" Margin="0,0,16,0" Fill="{StaticResource OnexInactiveSliderTrackBrush}" VerticalAlignment="Center" Grid.ColumnSpan="3" />
                                         <Rectangle x:Name="HorizontalDecreaseRect" Height="8" RadiusX="4" RadiusY="4" Fill="{TemplateBinding Foreground}" VerticalAlignment="Center" Grid.Column="0" />
                                         <Thumb x:Name="HorizontalThumb" UseLayoutRounding="False" Width="22" Height="22" Margin="-11,0" Style="{StaticResource LightMediaThumbStyle}" Foreground="{TemplateBinding Foreground}" DataContext="{TemplateBinding Value}" Grid.Column="1" AutomationProperties.AccessibilityView="Raw"  />
                                     </Grid.Children>

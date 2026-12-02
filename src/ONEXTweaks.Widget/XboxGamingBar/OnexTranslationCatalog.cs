@@ -93,6 +93,29 @@ namespace XboxGamingBar
    entries.Add("Key {0}",new[]{"Key {0}","Клавиша {0}"});
    entries.Add("Numpad Enter",new[]{"Numpad Enter","Enter на цифровом блоке"});
    entries.Add("ONEXPLAYER / Guide",new[]{"ONEXPLAYER / Guide","ONEXPLAYER / Guide"});
+   entries.Add("Clock",new[]{"Clock","Часы"});
+   entries.Add("Системные звуки",new[]{"System sounds","Системные звуки"});
+   entries.Add("Аудиоустройство",new[]{"Audio device","Аудиоустройство"});
+   entries.Add("Открытая",new[]{"Open network","Открытая"});
+   entries.Add("802.1X / профиль Windows",new[]{"802.1X / Windows profile","802.1X / профиль Windows"});
+   entries.Add("Сначала включи Wi-Fi",new[]{"Turn on Wi-Fi first","Сначала включи Wi-Fi"});
+   entries.Add("Сеть больше не видна. Обнови список.",new[]{"The network is no longer visible. Refresh the list.","Сеть больше не видна. Обнови список."});
+   entries.Add("Для этой сети нужен заранее настроенный профиль Windows",new[]{"This network requires an existing Windows profile","Для этой сети нужен заранее настроенный профиль Windows"});
+   entries.Add("Выбранная сеть уже отключена",new[]{"The selected network is already disconnected","Выбранная сеть уже отключена"});
+   entries.Add("Подключено, но Windows не сохранила сеть: {0}",new[]{"Connected, but Windows could not save the network: {0}","Подключено, но Windows не сохранила сеть: {0}"});
+   entries.Add("Для этой сети нужен настроенный профиль Windows",new[]{"This network requires a configured Windows profile","Для этой сети нужен настроенный профиль Windows"});
+   entries.Add("Пароль должен содержать от 8 до 63 символов; WPA/WPA2 также принимает 64 шестнадцатеричных символа",new[]{"Enter 8 to 63 characters. WPA/WPA2 also accepts exactly 64 hexadecimal digits.","Пароль должен содержать от 8 до 63 символов; WPA/WPA2 также принимает 64 шестнадцатеричных символа"});
+   entries.Add("Устройство больше не доступно. Обнови список.",new[]{"The device is no longer available. Refresh the list.","Устройство больше не доступно. Обнови список."});
+   entries.Add("Устройство отключено",new[]{"The device is disconnected","Устройство отключено"});
+   entries.Add("Windows не подтвердил выбор устройства",new[]{"Windows did not confirm the selected device","Windows не подтвердил выбор устройства"});
+   entries.Add("Предыдущее сопряжение ещё завершается. Попробуй через несколько секунд.",new[]{"The previous pairing request is still finishing. Try again in a few seconds.","Предыдущее сопряжение ещё завершается. Попробуй через несколько секунд."});
+   entries.Add("Истекло время ожидания окна сопряжения Bluetooth",new[]{"The Bluetooth pairing window timed out","Истекло время ожидания окна сопряжения Bluetooth"});
+   entries.Add("Для выключения консоли нужен таймер.",new[]{"Set a timer to shut down the device.","Для выключения консоли нужен таймер."});
+   entries.Add("Настройки таймера сброшены: {0}",new[]{"Timer settings were reset: {0}","Настройки таймера сброшены: {0}"});
+   entries.Add("При заряде 10% или ниже Amphetamine отключён.",new[]{"Amphetamine is unavailable at 10% battery or lower.","При заряде 10% или ниже Amphetamine отключён."});
+   entries.Add("Не удалось вернуть яркость: {0}",new[]{"Could not restore brightness: {0}","Не удалось вернуть яркость: {0}"});
+   entries.Add("Не удалось выключить консоль: {0}",new[]{"Could not shut down the device: {0}","Не удалось выключить консоль: {0}"});
+   entries.Add("Adaptive Sharpness доступен в SDR. При включённом HDR драйвер Intel отклоняет запрос. Отключи HDR в блоке ниже, чтобы менять резкость.",new[]{"Adaptive Sharpness is available in SDR. The Intel driver rejects this setting while HDR is on. Turn off HDR below to adjust sharpness.","Adaptive Sharpness доступен в SDR. При включённом HDR драйвер Intel отклоняет запрос. Отключи HDR в блоке ниже, чтобы менять резкость."});
    return entries;
   }
   static void Add0(Dictionary<string,string[]> entries)

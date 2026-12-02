@@ -122,6 +122,8 @@ namespace XboxGamingBar
                 foreach(var entry in entries) {
                     Check(entry.Value.Length==2&&!string.IsNullOrEmpty(entry.Value[0])&&!string.IsNullOrEmpty(entry.Value[1]),"Incomplete translation entry");
                     Check(OnexStrings.GetForLanguage(entry.Key,"en")==entry.Value[0]&&OnexStrings.GetForLanguage(entry.Key,"ru")==entry.Value[1],"Catalog lookup differs from language choice");
+                    bool bilingualSample=entry.Key=="Русский"||entry.Key=="English / Русский"||entry.Key=="The quick brown fox — Съешь ещё этих мягких булок. Ёё 0123456789";
+                    Check(bilingualSample||!Regex.IsMatch(entry.Value[0],@"[\u0400-\u04ff]"),"Cyrillic text in English catalog: "+entry.Key);
                     var slots=Regex.Matches(entry.Key,@"(?<!\{)\{(\d+)(?:[,}:])").Cast<Match>().Select(match=>int.Parse(match.Groups[1].Value)).ToArray();
                     if(slots.Length>0)
                     {
@@ -132,9 +134,16 @@ namespace XboxGamingBar
                 }
                 foreach(string term in new[]{"Intel","CPU","GPU","Bluetooth","Wi-Fi","TDP","PL1","PL2","HDR","FPS","RTSS","ONEXTweaks"})
                     Check(OnexStrings.GetForLanguage(term,"en")==term&&OnexStrings.GetForLanguage(term,"ru")==term,"Technical/product name translated");
+                Check(OnexOverlayMetricName("Time",3)==(OnexStrings.Language=="en"?"Clock":"Часы"),"The RTSS Clock label differs from the selected language");
+                Check(OnexStrings.GetForLanguage("Открытая","en")=="Open network"&&OnexStrings.GetForLanguage("Системные звуки","en")=="System sounds","A Bridge status label is missing in English");
+                const string testDetail="0x00000005";
+                Check(OnexStrings.BridgeMessage("Подключено, но Windows не сохранила сеть: "+testDetail)==
+                    (OnexStrings.Language=="en"?"Connected, but Windows could not save the network: ":"Подключено, но Windows не сохранила сеть: ")+testDetail,
+                    "Wi-Fi warning did not preserve the diagnostic detail in the selected language");
                 report["windowsPrimaryLanguageOverride"]=JsonValue.CreateStringValue(Windows.Globalization.ApplicationLanguages.PrimaryLanguageOverride??"");
                 report["windowsAppLanguageList"]=JsonValue.CreateStringValue(string.Join(";",Windows.Globalization.ApplicationLanguages.Languages));
                 Check(OnexPowerModeHeading.Text==OnexStrings.Get("OS Power Mode"),"Actual PRI-localized XAML heading differs from selected language");
+                Phase("Home media slider endpoints");await VerifyOnexMediaEndpointsAsync(report);
                 Phase("open appearance for location check");SystemNavItem.IsChecked=true;ThemeExpandButton.IsChecked=true;SetOnexAppearanceExpanded(true);UpdateLayout();await Task.Delay(100);
                 EnsureOnexLanguageSettings();
                 Check(_onexLanguage!=null&&OnexOwnedContent(ThemeContent).Any(element=>ReferenceEquals(element,_onexLanguage)),"Language selector is outside Appearance");

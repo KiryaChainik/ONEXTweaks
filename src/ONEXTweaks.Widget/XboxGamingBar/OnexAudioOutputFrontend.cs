@@ -59,11 +59,12 @@ namespace XboxGamingBar
                     var device=value.GetObject();bool active=device.GetNamedBoolean("active"),chosen=device.GetNamedBoolean("defaultMultimedia");
                     var row=new Grid{ColumnSpacing=10,Padding=new Thickness(8,8,8,8)};row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(24)});row.ColumnDefinitions.Add(new ColumnDefinition());row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(24)});
                     int form=(int)device.GetNamedNumber("formFactor",-1);row.Children.Add(new FontIcon{Glyph=_onexAudioDeviceFlow==1?"\uE720":form==3||form==5?"\uE7F6":"\uE767",FontFamily=new FontFamily("Segoe Fluent Icons"),FontSize=20,Foreground=active?new SolidColorBrush(OnexPalette.Cyan):OnexSettingsBrush(136,136,136),VerticalAlignment=VerticalAlignment.Center});
-                    var text=new StackPanel{Spacing=3};text.Children.Add(new TextBlock{Text=device.GetNamedString("name"),FontSize=14,MaxLines=1,TextWrapping=TextWrapping.NoWrap,TextTrimming=TextTrimming.CharacterEllipsis,Foreground=active?new SolidColorBrush(Colors.White):OnexSettingsBrush(136,136,136)});
+                    string displayName=device.GetNamedString("name");if(displayName=="Аудиоустройство")displayName=OnexStrings.Get(displayName);
+                    var text=new StackPanel{Spacing=3};text.Children.Add(new TextBlock{Text=displayName,FontSize=14,MaxLines=1,TextWrapping=TextWrapping.NoWrap,TextTrimming=TextTrimming.CharacterEllipsis,Foreground=active?new SolidColorBrush(Colors.White):OnexSettingsBrush(136,136,136)});
                     text.Children.Add(new TextBlock{Text=chosen?(_onexAudioDeviceFlow==1?global::XboxGamingBar.OnexStrings.Get("Системный микрофон"):global::XboxGamingBar.OnexStrings.Get("Системный вывод")):active?global::XboxGamingBar.OnexStrings.Get("Доступно"):global::XboxGamingBar.OnexStrings.Get("Не подключено"),FontSize=12,Foreground=chosen?new SolidColorBrush(OnexPalette.Cyan):OnexSettingsBrush(160,160,160)});Grid.SetColumn(text,1);row.Children.Add(text);
                     if(chosen){var check=new FontIcon{Glyph="\uE73E",FontSize=16,Foreground=new SolidColorBrush(OnexPalette.Cyan),VerticalAlignment=VerticalAlignment.Center};Grid.SetColumn(check,2);row.Children.Add(check);}
                     var item=new ListViewItem{Content=row,Tag=device,HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(8,0,8,0),Margin=new Thickness(0,2,0,2),IsEnabled=active};
-                    Windows.UI.Xaml.Automation.AutomationProperties.SetName(item,device.GetNamedString("name")+", "+(chosen?global::XboxGamingBar.OnexStrings.Get("системный вывод"):active?global::XboxGamingBar.OnexStrings.Get("доступно"):global::XboxGamingBar.OnexStrings.Get("не подключено")));
+                    Windows.UI.Xaml.Automation.AutomationProperties.SetName(item,displayName+", "+(chosen?global::XboxGamingBar.OnexStrings.Get("системный вывод"):active?global::XboxGamingBar.OnexStrings.Get("доступно"):global::XboxGamingBar.OnexStrings.Get("не подключено")));
                     _onexAudioOutputList.Items.Add(item);if(chosen)current=item;if(device.GetNamedString("token")==selected)previous=item;
                 }
                 _onexAudioOutputList.SelectedItem=previous??current;
@@ -76,7 +77,7 @@ namespace XboxGamingBar
             if(!_onexAudioOutputOpen||_onexAudioOutputReading)return;_onexAudioOutputReading=true;int generation=_onexAudioOutputGeneration;int flow=_onexAudioDeviceFlow;
             await _onexAudioOutputGate.WaitAsync();
             try{var r=await App.SendMessageAsync(new ValueSet{{flow==0?"OnexAudioOutputGet":"OnexAudioInputGet",true}});if(r==null||r.ContainsKey("Error"))throw new InvalidOperationException(r?.ContainsKey("Error")==true?r["Error"].ToString():global::XboxGamingBar.OnexStrings.Get("Нет соединения"));if(_onexAudioOutputOpen&&generation==_onexAudioOutputGeneration){ApplyOnexAudioOutputState((string)r[flow==0?"OnexAudioOutputState":"OnexAudioInputState"]);ApplyOnexMediaLevels((string)r["MediaLevels"]);}}
-            catch(Exception error){if(_onexAudioOutputOpen&&generation==_onexAudioOutputGeneration){_onexAudioOutputStatus.Text=error.Message;_onexAudioOutputStatus.Visibility=Visibility.Visible;}}
+            catch(Exception error){if(_onexAudioOutputOpen&&generation==_onexAudioOutputGeneration){_onexAudioOutputStatus.Text=OnexStrings.BridgeMessage(error.Message);_onexAudioOutputStatus.Visibility=Visibility.Visible;}}
             finally{_onexAudioOutputGate.Release();_onexAudioOutputReading=false;}
         }
         private async Task SelectOnexAudioOutputAsync()

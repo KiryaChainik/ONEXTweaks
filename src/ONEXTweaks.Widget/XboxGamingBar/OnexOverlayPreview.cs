@@ -35,11 +35,11 @@ namespace XboxGamingBar
         private static readonly string[] OnexOverlayFriendlyNames={"Off","Basic","Horizontal","Horizontal Custom","Vertical Custom"};
         private static readonly Dictionary<string,string> OnexOverlayMetricNames=new Dictionary<string,string>
         {
-            {"AppName",global::XboxGamingBar.OnexStrings.Get("Графический API")},{"Time","Часы"},{"FPS",global::XboxGamingBar.OnexStrings.Get("FPS и время кадра")},{"Battery",global::XboxGamingBar.OnexStrings.Get("Заряд и питание")},
-            {"Memory",global::XboxGamingBar.OnexStrings.Get("Оперативная память")},{"VRAM",global::XboxGamingBar.OnexStrings.Get("Память графики")},{"CPU",global::XboxGamingBar.OnexStrings.Get("Загрузка и температура CPU")},
-            {"CPUClock",global::XboxGamingBar.OnexStrings.Get("Средняя частота CPU")},{"CPUCores",global::XboxGamingBar.OnexStrings.Get("Частоты по ядрам")},{"GPU",global::XboxGamingBar.OnexStrings.Get("Нагрузка, мощность и температура GPU")},
-            {"GPUClock",global::XboxGamingBar.OnexStrings.Get("Частота GPU")},{"TDPLimits",global::XboxGamingBar.OnexStrings.Get("Мощность APU и лимиты")},{"Fan",global::XboxGamingBar.OnexStrings.Get("Скорость вентилятора")},
-            {"FrametimeGraph",global::XboxGamingBar.OnexStrings.Get("График времени кадра")},{"FpsStats",global::XboxGamingBar.OnexStrings.Get("Статистика FPS и 1% low")}
+            {"AppName","Графический API"},{"Time","Clock"},{"FPS","FPS и время кадра"},{"Battery","Заряд и питание"},
+            {"Memory","Оперативная память"},{"VRAM","Память графики"},{"CPU","Загрузка и температура CPU"},
+            {"CPUClock","Средняя частота CPU"},{"CPUCores","Частоты по ядрам"},{"GPU","Нагрузка, мощность и температура GPU"},
+            {"GPUClock","Частота GPU"},{"TDPLimits","Мощность APU и лимиты"},{"Fan","Скорость вентилятора"},
+            {"FrametimeGraph","График времени кадра"},{"FpsStats","Статистика FPS и 1% low"}
         };
         internal static string OnexOverlayItemHelp(string id)
         {
@@ -66,7 +66,7 @@ namespace XboxGamingBar
         private static string OnexOverlayMetricName(string id,int level)
         {
             if(id.StartsWith("Blank"))return (level==4?global::XboxGamingBar.OnexStrings.Get("Пустая строка "):global::XboxGamingBar.OnexStrings.Get("↵ Перенос строки "))+id.Substring(5);
-            return OnexOverlayMetricNames.TryGetValue(id,out string name)?name:id;
+            return OnexOverlayMetricNames.TryGetValue(id,out string name)?OnexStrings.Get(name):id;
         }
         private IPC.NamedPipeClient _onexOverlayOpeningOwner;
         private bool _onexOverlayOpening => Volatile.Read(ref _onexOverlayOpeningOwner) != null;
