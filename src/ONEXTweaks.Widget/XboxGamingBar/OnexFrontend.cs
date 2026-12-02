@@ -356,10 +356,12 @@ namespace XboxGamingBar
                 await(await ApplicationData.Current.LocalFolder.GetFileAsync("onex-layout-verification-armed.json")).DeleteAsync();
             }
         }
-        private static async Task<Windows.Data.Json.JsonObject> ReadOnexStateAsync()
+        private static async Task<Windows.Data.Json.JsonObject> ReadOnexStateAsync(bool allowUnavailable = false)
         {
             var reply = await App.SendMessageAsync(new ValueSet { ["OnexReadState"] = true });
-            return Windows.Data.Json.JsonObject.Parse((string)reply["OnexState"]);
+            var payload = (string)reply["OnexState"];
+            if (allowUnavailable && payload == "null") return null;
+            return Windows.Data.Json.JsonObject.Parse(payload);
         }
         private async Task SaveOnexImage(string name, UIElement target = null, int settleMs = 700)
         {
