@@ -145,6 +145,14 @@ namespace XboxGamingBar
                         var ink=(FrameworkElement)(FindDescendantByName(slider,"OnexPowerThumbInk")??FindDescendantByName(slider,"OnexMediaThumbInk")??FindDescendantByName(slider,"SliderInnerThumb"));
                         if(track==null||ink==null)throw new InvalidOperationException("Slider white ink/track not found: "+name);
                         var tr=track.TransformToVisual(slider).TransformBounds(new Windows.Foundation.Rect(0,0,track.ActualWidth,track.ActualHeight));var kr=ink.TransformToVisual(slider).TransformBounds(new Windows.Foundation.Rect(0,0,ink.ActualWidth,ink.ActualHeight));double dy=kr.Y+kr.Height/2-tr.Y-tr.Height/2;double expected=name=="Power"?-2d/3:name=="Media"?1d/3:0;aligned&=Math.Abs(dy-expected)<.01;
+                        if(name=="Media"&&value==100)
+                        {
+                            var fill=(FrameworkElement)FindDescendantByName(slider,"HorizontalDecreaseRect");
+                            var paint=fill.TransformToVisual(slider).TransformBounds(new Windows.Foundation.Rect(0,0,fill.ActualWidth,fill.ActualHeight));
+                            double thumbCenter=kr.X+kr.Width/2;
+                            if(Math.Abs(tr.Right-thumbCenter)>1||Math.Abs(tr.Right-paint.Right)>1)
+                                throw new InvalidOperationException("Home brightness and volume still show travel past the maximum.");
+                        }
                         var entry=new JsonObject{{"style",JsonValue.CreateStringValue(name)},{"value",JsonValue.CreateNumberValue(value)},{"dyDip",JsonValue.CreateNumberValue(dy)},{"parts",parts}};
                         if(name=="Power"||name=="Media")
                         {
@@ -215,6 +223,46 @@ namespace XboxGamingBar
                 report["mediaWidthsEqualAndStable"]=JsonValue.CreateBooleanValue(true);report["mediaHardwareLevelsChanged"]=JsonValue.CreateBooleanValue(false);
             }
             finally{RailBrightnessValue.Text=oldBrightness;RailVolumeValue.Text=oldVolume;UpdateLayout();}
+        }
+
+        private async Task VerifyOnexMediaEndpointsAsync(JsonObject report)
+        {
+            var root=(Grid)Content;
+            var panel=new StackPanel{HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top};
+            Grid.SetRowSpan(panel,20);
+            root.Children.Add(panel);
+            int checks=0;
+            try
+            {
+                foreach(double width in new[]{120d,250d,560d})
+                {
+                    var probe=new Slider{Width=width,Minimum=0,Maximum=100,Orientation=Orientation.Horizontal,
+                        Style=(Style)_releaseHome.Resources["LightMediaSliderStyle"]};
+                    panel.Children.Add(probe);
+                    probe.ApplyTemplate();
+                    Windows.Foundation.Rect Bounds(string name)
+                    {
+                        var element=(FrameworkElement)FindDescendantByName(probe,name);
+                        return element.TransformToVisual(probe).TransformBounds(new Windows.Foundation.Rect(0,0,element.ActualWidth,element.ActualHeight));
+                    }
+                    foreach(int value in new[]{0,99,100})
+                    {
+                        probe.Value=value;
+                        await Task.Delay(60);
+                        UpdateLayout();
+                        var track=Bounds("HorizontalTrackRect");
+                        var fill=Bounds("HorizontalDecreaseRect");
+                        var thumb=Bounds("HorizontalThumb");
+                        double expectedEnd=track.Left+track.Width*value/100d;
+                        if(Math.Abs(fill.Right-expectedEnd)>1||Math.Abs(thumb.Left+thumb.Width/2-expectedEnd)>1)
+                            throw new InvalidOperationException($"Media thumb and track disagree at {value}% (width {width}).");
+                        checks++;
+                    }
+                    panel.Children.Remove(probe);
+                }
+            }
+            finally { root.Children.Remove(panel); }
+            report["mediaEndpointChecks"]=JsonValue.CreateNumberValue(checks);
         }
     }
 }

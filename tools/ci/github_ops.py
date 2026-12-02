@@ -22,6 +22,17 @@ BETA5_TAG = "v0.29.1110-beta.5"
 BETA5_CASES = ("cleanInstall", "reboot", "previousBetaRemoved", "previousBetaRejected",
                "uninstall", "oemStartupRestored", "sameVersionSetupRetry",
                "firstRtssActivation", "rollbackByReinstallingBeta4")
+BETA6_TAG = "v0.29.1110-beta.6"
+BETA6_CASES = ("cleanInstall", "reboot", "previousBetaRemoved", "previousBetaRejected",
+               "uninstall", "oemStartupRestored", "sameVersionSetupRetry",
+               "brightnessEndpointInGameBar", "englishLocalizationInGameBar", "rollbackByReinstallingBeta5")
+BETA_CASES = {BETA5_TAG: BETA5_CASES, BETA6_TAG: BETA6_CASES}
+RELEASE_SCENARIOS = {
+    BETA5_TAG: "Windows 11 x64 VM with OneXConsole: beta.4 removal, beta.5 clean install, reboot, "
+               "first RTSS activation, repeat Setup, uninstall and reinstalling beta.4 passed.",
+    BETA6_TAG: "Windows 11 x64 VM with OneXConsole: beta.5 removal, beta.6 clean install, reboot, "
+               "English captions and brightness endpoints in Game Bar, repeat Setup, uninstall and reinstalling beta.5 passed.",
+}
 
 
 class GateError(Exception):
@@ -219,7 +230,7 @@ def validate_receipt(sha, setup, receipt, tag=None):
     if (machine.get("os") != "Windows 11" or machine.get("architecture") != "x64"
             or machine.get("virtualMachine") is not True or machine.get("oneXConsole") is not True):
         raise GateError("VM receipt must identify Windows 11 x64 with OneXConsole.")
-    cases = BETA5_CASES if tag == BETA5_TAG else QA_CASES
+    cases = BETA_CASES.get(tag, QA_CASES)
     missing = [case for case in cases if receipt.get("checks", {}).get(case) is not True]
     if missing:
         raise GateError("Required Windows VM scenarios are missing or failed: " + ", ".join(missing))
@@ -243,10 +254,7 @@ def release(args, repo):
                 obj = api(f"repos/{repo}/git/tags/{obj['sha']}")["object"]
             if obj["type"] != "commit" or obj["sha"] != args.commit:
                 raise GateError("The existing tag points at a different commit.")
-    scenarios = (
-        "Windows 11 x64 VM with OneXConsole: beta.4 removal, beta.5 clean install, reboot, "
-        "first RTSS activation, repeat Setup, uninstall and reinstalling beta.4 passed."
-        if args.tag == BETA5_TAG else
+    scenarios = RELEASE_SCENARIOS.get(args.tag,
         "Windows 11 x64 VM with OneXConsole: install, reboot, 1109 upgrade with profiles, "
         "rollback, uninstall and OEM autostart restoration passed."
     )

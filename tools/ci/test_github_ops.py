@@ -115,6 +115,16 @@ class DraftGateTest(unittest.TestCase):
                 ops.release_commit(REPO, HEAD)
         windows_run.assert_not_called()
 
+    def test_beta6_requires_the_game_bar_ui_checks(self):
+        self.receipt["checks"] = dict.fromkeys(ops.BETA6_CASES, True)
+        self.assertEqual(ops.validate_receipt(HEAD, self.setup, self.receipt, ops.BETA6_TAG), self.digest)
+        for check in ("brightnessEndpointInGameBar", "englishLocalizationInGameBar", "rollbackByReinstallingBeta5"):
+            with self.subTest(check=check):
+                self.receipt["checks"][check] = False
+                with self.assertRaisesRegex(ops.GateError, check):
+                    ops.validate_receipt(HEAD, self.setup, self.receipt, ops.BETA6_TAG)
+                self.receipt["checks"][check] = True
+
 
 if __name__ == "__main__":
     unittest.main()

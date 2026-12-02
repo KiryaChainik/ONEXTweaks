@@ -16,7 +16,7 @@ if ($branches.Count -ne 1) { throw 'Expected one same-package runtime update bra
 $root = Join-Path ([IO.Path]::GetTempPath()) ('onextweaks-registration-' + [guid]::NewGuid().ToString('N'))
 $state = $root
 $runtimeArguments = @{}
-$metadata = @{ PackageFullName = 'ONEXTweaks.Widget_0.29.1110.1_x64__3a23eh8tyg7na' }
+$metadata = @{ PackageFullName = 'ONEXTweaks.Widget_0.29.1110.2_x64__3a23eh8tyg7na' }
 $OwnerSid = 'S-1-5-21-1-2-3-4'
 $healthyPackage = [pscustomobject]@{ PackageFullName = $metadata.PackageFullName; Status = 'Ok' }
 

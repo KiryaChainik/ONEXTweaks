@@ -62,7 +62,7 @@ namespace XboxGamingBar
                 foreach(var entry in state.GetNamedArray("apps",new JsonArray()))
                 {
                     var app=entry.GetObject();string token=app.GetNamedString("token");present.Add(token);
-                    if(!_onexMixerRows.TryGetValue(token,out var row)){row=CreateOnexMixerRow(token,app.GetNamedString("name"),(uint)app.GetNamedNumber("pid",0));_onexMixerRows[token]=row;_onexMixerApps.Children.Add(row.Card);}
+                    if(!_onexMixerRows.TryGetValue(token,out var row)){row=CreateOnexMixerRow(token,token=="system-sounds"?OnexStrings.Get("Системные звуки"):app.GetNamedString("name"),(uint)app.GetNamedNumber("pid",0));_onexMixerRows[token]=row;_onexMixerApps.Children.Add(row.Card);}
                     ApplyOnexMixerRow(row,app.GetNamedNumber("volume"),app.GetNamedBoolean("muted"));
                 }
                 foreach(var key in _onexMixerRows.Keys.Where(k=>!present.Contains(k)).ToArray()){_onexMixerApps.Children.Remove(_onexMixerRows[key].Card);_onexMixerRows.Remove(key);_onexMixerPending.Remove(key);}
