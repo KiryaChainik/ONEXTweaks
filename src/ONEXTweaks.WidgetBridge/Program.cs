@@ -396,27 +396,43 @@ internal static partial class Program
         int repairedOemHandoffs=0;
         try
         {
+            using var pipe = WidgetPipe.Create();
             while (true)
             {
-                using var pipe = WidgetPipe.Create();
-                await pipe.WaitForConnectionAsync();
+                await WidgetPipe.WaitForClient(pipe);
                 try
                 {
-                    WidgetPipe.VerifyClient(pipe);
+                    bool calibrationClient = WidgetPipe.VerifyWidgetClient(pipe);
                     using var session = new CancellationTokenSource();
-                    using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
-                    using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, true);
+                    var reader = new WidgetFrameReader(pipe);
                     using var sendGate = new SemaphoreSlim(1, 1);
                     bool widgetSession=false;
                     string? lastPushedRaw = null;
                     async Task Send(object message)
                     {
-                        await sendGate.WaitAsync(session.Token);
-                        try { await writer.WriteLineAsync(JsonSerializer.Serialize(message).AsMemory(), session.Token); }
-                        finally { sendGate.Release(); }
+                        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+                        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                        try
+                        {
+                            await sendGate.WaitAsync(deadline.Token);
+                            try
+                            {
+                                string json = JsonSerializer.Serialize(message);
+                                if (Encoding.UTF8.GetByteCount(json) > 4 * 1024 * 1024)
+                                    throw new InvalidDataException("Widget reply exceeds limit");
+                                // Write directly so closing a timed-out connection cannot retry a buffered flush.
+                                await pipe.WriteAsync(Encoding.UTF8.GetBytes(json + "\n"), deadline.Token);
+                            }
+                            finally { sendGate.Release(); }
+                        }
+                        catch (Exception error) when (error is IOException or OperationCanceledException or InvalidDataException)
+                        {
+                            session.Cancel();
+                            throw;
+                        }
                     }
-                    tileHotkeySender=id=>Send(new{RequestId=0,TileHotkeyFired=id});
-                    var ticker = Task.Run(async () =>
+                    tileHotkeySender=calibrationClient?null:id=>Send(new{RequestId=0,TileHotkeyFired=id});
+                    var ticker = calibrationClient ? Task.CompletedTask : Task.Run(async () =>
                     {
                         try
                         {
@@ -503,26 +519,31 @@ internal static partial class Program
                     {
                         // Replies and async metrics share a serialized writer. Only explicit function
                         // IDs below can reach hardware; arbitrary upstream tools never execute here.
+                        bool writerVerified = false;
                         while (pipe.IsConnected && !session.IsCancellationRequested)
                         {
-                            string? line = await ReadBounded(reader, session.Token);
+                            string? line = await reader.ReadAsync(session.Token);
                             if (line is null) break;
+                            if (!writerVerified)
+                            {
+                                WidgetPipe.VerifyRequestWriter(pipe, calibrationClient);
+                                writerVerified = true;
+                            }
                             using var doc = JsonDocument.Parse(line);
                             var request = doc.RootElement;
+                            var (id, command, function) = ReadWidgetHeader(request);
+                            if (calibrationClient) ValidateCalibrationRequest(request, id);
                             Interlocked.Increment(ref requests);
-                            int id = Number(request, "RequestId");
-                            int command = Number(request, "Command", -1);
-                            var function = (Function)Number(request, "Function");
                             var reply = new Dictionary<string, object?> { ["RequestId"] = id, ["Command"] = 3, ["Function"] = (int)function };
                             var powerOutcome=new PowerCommitOutcome877();bool? powerWriteOnAc=null;bool cpuTuningApplied=false;CpuTuningPolicy? previousCpuTuning=null;CpuPowerSettings? previousCpuWindows=null;
-                            await profiles.Gate.WaitAsync();
+                            await profiles.Gate.WaitAsync(session.Token);
                             try
                             {
                                 // Read requests must remain available when automatic profile
                                 // synchronization is deferred (for example OEM PL2 above the
                                 // app's writable contract after resume). The worker owns automatic
                                 // synchronization; explicit edits retain its strict validation.
-                                if(ProfileSyncRequired(request))
+                                if(!calibrationClient && ProfileSyncRequired(request))
                                     await profiles.RefreshPowerSource();
                                 if(request.TryGetProperty("OnexFanProfileId",out var expectedFan)&&expectedFan.GetString()!=fanCatalog?.ActiveId)throw new InvalidOperationException("Fan profile changed; repeat the adjustment");
                                 if(request.TryGetProperty("OnexOverlayPresetId",out var expectedOverlay)&&overlayCatalog!=null)overlayCatalog.EnsureActive(expectedOverlay.GetString()??"");
@@ -556,7 +577,6 @@ internal static partial class Program
                                 else if(request.TryGetProperty("OnexControllerDiagnosticHost",out var hostAction))
                                 {
                                     if(!widgetSession)throw new UnauthorizedAccessException("Open the controller test from the widget");
-                                    WidgetPipe.VerifyApplication(pipe,"App");
                                     if(!Guid.TryParseExact(request.GetProperty("OnexDiagnosticWindowOwner").GetString(),"N",out var owner)||owner==Guid.Empty)
                                         throw new ArgumentException("Invalid controller test owner");
                                     if(hostAction.GetString()=="start")
@@ -1089,9 +1109,19 @@ internal static partial class Program
                             if (id > 0) await Send(reply);
                         }
                     }
-                    finally { tileHotkeySender=null;if(widgetSession)gameBarEntry.SetWidgetReady(false);session.Cancel(); await ticker; }
+                    finally
+                    {
+                        tileHotkeySender = null;
+                        if (widgetSession) gameBarEntry.SetWidgetReady(false);
+                        session.Cancel();
+                        await ticker;
+                        // A hotkey callback may still own the old connection's write slot.
+                        await sendGate.WaitAsync();
+                        sendGate.Release();
+                    }
                 }
-                catch (Exception e) when (e is IOException or OperationCanceledException or UnauthorizedAccessException) { Log(e); }
+                catch (Exception e) when (e is IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or FormatException) { Log(e); }
+                finally { pipe.Disconnect(); }
             }
         }
         catch (Exception e) { Log(e); return 1; }
@@ -1271,21 +1301,84 @@ internal static partial class Program
         }
         return JsonSerializer.Serialize(data);
     }
-    private static int Number(JsonElement value, string property, int fallback = 0) => value.TryGetProperty(property, out var n) && n.TryGetInt32(out int i) ? i : fallback;
+    internal static (int Id, int Command, Function Function) ReadWidgetHeader(JsonElement request)
+    {
+        if (request.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected a widget request object");
+        int? id = null, command = null, function = null;
+        static int ReadNumber(JsonProperty property, int? previous)
+        {
+            if (previous.HasValue || property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out int value))
+                throw new InvalidDataException("Invalid widget request header");
+            return value;
+        }
+        foreach (var property in request.EnumerateObject())
+        {
+            if (property.NameEquals("RequestId")) id = ReadNumber(property, id);
+            else if (property.NameEquals("Command")) command = ReadNumber(property, command);
+            else if (property.NameEquals("Function")) function = ReadNumber(property, function);
+        }
+        if (id < 0) throw new InvalidDataException("Invalid widget request ID");
+        return (id ?? 0, command ?? -1, (Function)(function ?? 0));
+    }
+
+    internal static void ValidateCalibrationRequest(JsonElement request, int id)
+    {
+        int fields = request.EnumerateObject().Count();
+        bool read = fields == 2 && request.TryGetProperty("OnexHardwareHomeGet", out var get) && get.ValueKind == JsonValueKind.True;
+        bool write = fields == 3 && request.TryGetProperty("OnexLightingSet", out var set) && set.ValueKind == JsonValueKind.String &&
+            request.TryGetProperty("OnexUserInput", out var input) && input.ValueKind == JsonValueKind.True;
+        if (id <= 0 || !(read || write)) throw new UnauthorizedAccessException("Calibration pipe commands are limited to lighting");
+    }
+
     private static int Integer(JsonElement value) => value.ValueKind == JsonValueKind.String ? int.Parse(value.GetString()!, CultureInfo.InvariantCulture) : value.GetInt32();
     private static bool Boolean(JsonElement value) => value.ValueKind == JsonValueKind.String ? bool.Parse(value.GetString()!) : value.GetBoolean();
-    private static async Task<string?> ReadBounded(StreamReader reader, CancellationToken cancellation)
+    internal sealed class WidgetFrameReader(Stream stream)
     {
-        var line = new StringBuilder();
-        var buffer = new char[1];
-        while (await reader.ReadAsync(buffer.AsMemory(), cancellation) != 0)
+        private const int MaxChars = 262144;
+        private static readonly UTF8Encoding Utf8 = new(false, true);
+        private readonly byte[] buffer = new byte[4096];
+        private int offset, end;
+        private bool first = true;
+
+        internal async Task<string?> ReadAsync(CancellationToken session)
         {
-            if (buffer[0] == '\n') return line.ToString().TrimEnd('\r');
-            if (line.Length >= 262144) throw new InvalidDataException("Widget message exceeds limit");
-            line.Append(buffer[0]);
+            // An idle widget may receive pushes without sending any requests.
+            if (offset == end)
+            {
+                offset = 0;
+                end = await stream.ReadAsync(buffer, session);
+                if (end == 0) return null;
+            }
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(session);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            using var frame = new MemoryStream();
+            while (true)
+            {
+                int newline = Array.IndexOf(buffer, (byte)'\n', offset, end - offset);
+                int count = (newline < 0 ? end : newline) - offset;
+                // At most three UTF-8 bytes per UTF-16 code unit, plus an optional initial BOM.
+                if (frame.Length + count > 3L * MaxChars + 3) throw new InvalidDataException("Widget message exceeds limit");
+                frame.Write(buffer, offset, count);
+                if (newline >= 0)
+                {
+                    offset = newline + 1;
+                    var bytes = frame.GetBuffer().AsSpan(0, (int)frame.Length);
+                    if (first && bytes.StartsWith(Encoding.UTF8.Preamble)) bytes = bytes[Encoding.UTF8.Preamble.Length..];
+                    first = false;
+                    try
+                    {
+                        if (Utf8.GetCharCount(bytes) > MaxChars) throw new InvalidDataException("Widget message exceeds limit");
+                        return Utf8.GetString(bytes).TrimEnd('\r');
+                    }
+                    catch (DecoderFallbackException error) { throw new InvalidDataException("Invalid widget message encoding", error); }
+                }
+                offset = 0;
+                end = await stream.ReadAsync(buffer, deadline.Token);
+                if (end == 0) return null;
+            }
         }
-        return null;
     }
+
     private static void Log(Exception error)
     {
         try { File.AppendAllText(Path.Combine(ReportDirectory, "widget-bridge-errors.log"), $"{DateTimeOffset.UtcNow:o} {error.GetType().Name}: {error.Message}\n"); } catch { }

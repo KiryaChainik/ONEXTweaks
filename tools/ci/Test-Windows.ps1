@@ -18,7 +18,8 @@ $projects = @(
     'Profiles.Core.Tests/Profiles.Core.Tests',
     'RefreshRatePolicy/RefreshRatePolicy',
     'ResolutionPolicy/ResolutionPolicy',
-    'StatePushes/StatePushes'
+    'StatePushes/StatePushes',
+    'WidgetIpc/WidgetIpc'
 )
 foreach ($project in $projects) {
     Write-Host "Running $project"
@@ -32,6 +33,7 @@ $installerTests = @(
     'Test-ONEXTweaksReleaseRuntime',
     'Test-ONEXTweaksRuntimeUpdate',
     'Test-ONEXTweaksSetupRegistration',
+    'Test-ONEXTweaksWidgetVersionUpdate',
     'Test-ONEXTweaksUpgradeHash',
     'Test-ONEXTweaksWidgetInstaller',
     'Test-OneXConsoleHandoff',

@@ -125,6 +125,16 @@ class DraftGateTest(unittest.TestCase):
                     ops.validate_receipt(HEAD, self.setup, self.receipt, ops.BETA6_TAG)
                 self.receipt["checks"][check] = True
 
+    def test_1111_requires_1110_rollback_and_both_reboots(self):
+        self.receipt["checks"] = dict.fromkeys(ops.BETA1111_CASES, True)
+        self.assertEqual(ops.validate_receipt(HEAD, self.setup, self.receipt, ops.BETA1111_TAG), self.digest)
+        for check in ("rollback1110", "cleanReboot", "upgradeReboot", "profilesPreserved"):
+            with self.subTest(check=check):
+                self.receipt["checks"][check] = False
+                with self.assertRaisesRegex(ops.GateError, check):
+                    ops.validate_receipt(HEAD, self.setup, self.receipt, ops.BETA1111_TAG)
+                self.receipt["checks"][check] = True
+
 
 if __name__ == "__main__":
     unittest.main()

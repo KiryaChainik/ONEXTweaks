@@ -26,12 +26,17 @@ BETA6_TAG = "v0.29.1110-beta.6"
 BETA6_CASES = ("cleanInstall", "reboot", "previousBetaRemoved", "previousBetaRejected",
                "uninstall", "oemStartupRestored", "sameVersionSetupRetry",
                "brightnessEndpointInGameBar", "englishLocalizationInGameBar", "rollbackByReinstallingBeta5")
-BETA_CASES = {BETA5_TAG: BETA5_CASES, BETA6_TAG: BETA6_CASES}
+BETA1111_TAG = "v0.29.1111-beta.1"
+BETA1111_CASES = ("cleanInstall", "cleanReboot", "upgrade1110", "upgradeReboot",
+                  "profilesPreserved", "rollback1110")
+BETA_CASES = {BETA5_TAG: BETA5_CASES, BETA6_TAG: BETA6_CASES, BETA1111_TAG: BETA1111_CASES}
 RELEASE_SCENARIOS = {
     BETA5_TAG: "Windows 11 x64 VM with OneXConsole: beta.4 removal, beta.5 clean install, reboot, "
                "first RTSS activation, repeat Setup, uninstall and reinstalling beta.4 passed.",
     BETA6_TAG: "Windows 11 x64 VM with OneXConsole: beta.5 removal, beta.6 clean install, reboot, "
                "English captions and brightness endpoints in Game Bar, repeat Setup, uninstall and reinstalling beta.5 passed.",
+    BETA1111_TAG: "Windows 11 x64 VM with OneXConsole: clean install, in-place upgrade from 1110 with profiles, "
+                 "automatic rollback to 1110 and reboot after both installation paths passed.",
 }
 
 

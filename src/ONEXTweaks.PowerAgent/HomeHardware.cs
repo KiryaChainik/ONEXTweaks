@@ -102,7 +102,15 @@ namespace ONEXTweaks.Power
             if(!Convert.ToBoolean(oem.Call("/programhandle/isOpen")))throw new IOException("The ONEXPLAYER lighting controller is not connected");
             rgbConnectionGeneration=oem.ConnectionGeneration;rgbInitialized=true;
         }
-        internal object HomeState(out bool fanAvailable)
+        internal bool InstallerFanAvailable()
+        {
+            InitFan();
+            if ((ReadChargeByte(FanFirmwareControl.ApplicationRegister) & FanFirmwareControl.ApplicationMask) != 0)
+                ReadFanPercent();
+            return ReadFanRpm().HasValue;
+        }
+
+        internal object HomeState()
         {
             lock(SyncRoot)
             {
@@ -132,7 +140,6 @@ namespace ONEXTweaks.Power
                     }, e);
                 }
                 if(fanOk)rpm=ReadFanRpm();
-                fanAvailable=fanOk && rpm.HasValue;
                 try{double temperature=Convert.ToDouble(oem.Call("/func/getOXPSensorCpuTemp"));fanTemperature=temperature>=1&&temperature<=110?(double?)temperature:null;}catch{fanTemperature=null;}
                 try
                 {

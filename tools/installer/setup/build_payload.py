@@ -99,6 +99,13 @@ def build(bundle, output, development, beta=False):
         if beta:
             verify_beta_certificate(bundle / rollback)
         scripts.extend(("Update-ONEXTweaksRelease.ps1", "ONEXTweaksLegacy1109.ps1"))
+    for variant in metadata.get("RollbackVariants", []):
+        rollback = relative_path(variant["File"])
+        add(rollback, bundle / rollback, variant["Sha256"])
+        if beta:
+            verify_beta_certificate(bundle / rollback)
+    if metadata.get("RollbackVariants"):
+        scripts.append("Update-ONEXTweaksWidgetVersion.ps1")
     for name in ["Setup/Install-Startup.ps1", "test-bundle.json", *(f"Setup/Installer/{item}" for item in scripts)]:
         add(name, bundle / name)
     add("Invoke-ONEXTweaksSetup.ps1", source / "Invoke-ONEXTweaksSetup.ps1")

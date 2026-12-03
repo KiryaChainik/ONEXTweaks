@@ -80,17 +80,25 @@ function Get-ONEXTweaksEnrolledDesktopSid($Task) {
 }
 
 function Get-ONEXTweaksBridgeReportState($Health, [int]$BridgePid, [int]$Session, [version]$BridgeVersion, [bool]$RequiresHardware, [string]$ExpectedFamily,
-    [double]$AgeSeconds = 0) {
+    [double]$AgeSeconds = 0, [switch]$TransportOnly) {
     if (!$ExpectedFamily -or $Health.widgetPackageFamily -cne $ExpectedFamily) { return 'Widget package family differs from registration' }
     if ($Health.connected -isnot [bool] -or !$Health.connected) { return 'Bridge reports no widget connection' }
     if ($Health.processId -ne $BridgePid -or $Health.sessionId -ne $Session) { return 'Bridge process or session differs from the report' }
     if (([version]$Health.version).ToString(3) -ne $BridgeVersion.ToString(3)) { return 'Bridge version differs from the installed file' }
-    $hardwareUnavailable = $RequiresHardware -and ($Health.state.available -isnot [bool] -or !$Health.state.available -or
-        (($Health.state.canWrite -isnot [bool] -or !$Health.state.canWrite) -and
-            ($Health.homeHardware.fan.available -isnot [bool] -or !$Health.homeHardware.fan.available)))
+    $write = if (!$TransportOnly -and $RequiresHardware) {
+        $state = $Health.state
+        if ($state -is [Collections.IDictionary]) { $state['canWrite'] }
+        elseif ($state -and $state.PSObject.Properties['canWrite']) { $state.canWrite }
+    }
+    $hardwareUnavailable = !$TransportOnly -and $RequiresHardware -and ($Health.state.available -isnot [bool] -or !$Health.state.available -or
+        (($write -isnot [bool] -or !$write) -and
+         ($Health.homeHardware.fan.available -isnot [bool] -or !$Health.homeHardware.fan.available)))
     if ($AgeSeconds -lt 0 -or $AgeSeconds -gt 10) {
         # OEM can hold the hardware pipe long enough to age a live Bridge report.
         # This state permits only the guarded restart, never successful setup.
+        if ($TransportOnly -and $RequiresHardware -and $AgeSeconds -gt 10 -and $AgeSeconds -le 30) {
+            return 'Bridge report temporarily stale'
+        }
         if ($hardwareUnavailable -and $AgeSeconds -gt 10 -and $AgeSeconds -le 30) {
             return 'PowerAgent hardware readback temporarily stale'
         }
@@ -100,7 +108,8 @@ function Get-ONEXTweaksBridgeReportState($Health, [int]$BridgePid, [int]$Session
     return 'Healthy'
 }
 
-function Get-ONEXTweaksBackendState($Tasks, [string]$Sid, [int]$Session, [bool]$RequiresHardware, [string]$ExpectedFamily, [string]$LocalAppData = $env:LOCALAPPDATA) {
+function Get-ONEXTweaksBackendState($Tasks, [string]$Sid, [int]$Session, [bool]$RequiresHardware, [string]$ExpectedFamily,
+    [string]$LocalAppData = $env:LOCALAPPDATA, [switch]$TransportOnly) {
     $startup = $Tasks | Where-Object TaskName -eq 'ONEXTweaks-Startup'
     $agent = $Tasks | Where-Object TaskName -eq 'ONEXTweaks-PowerAgent'
     $bridge = $Tasks | Where-Object TaskName -eq 'ONEXTweaks-WidgetBridge'
@@ -142,7 +151,7 @@ function Get-ONEXTweaksBackendState($Tasks, [string]$Sid, [int]$Session, [bool]$
         if (([DateTimeOffset]$actors[0].CreationDate) -gt $observed) { return 'Bridge process started after the report' }
         $assembly = Get-Item -LiteralPath ([IO.Path]::ChangeExtension($bridgeExe, '.dll'))
         $version = [version]$assembly.VersionInfo.FileVersion
-        return Get-ONEXTweaksBridgeReportState $health $actors[0].ProcessId $Session $version $RequiresHardware $ExpectedFamily $age
+        return Get-ONEXTweaksBridgeReportState $health $actors[0].ProcessId $Session $version $RequiresHardware $ExpectedFamily $age -TransportOnly:$TransportOnly
     } catch { return ('Release Bridge readback unavailable: ' + $_.Exception.Message) }
 }
 
@@ -164,18 +173,19 @@ function Get-ONEXTweaksRtssTaskState($Task, [string]$Sid) {
 }
 
 function Get-ONEXTweaksRuntimeStatus([string]$OemStatus, [string]$ExpectedFamily, [string]$Sid,
-    [int]$Session = (Get-Process -Id $PID).SessionId, [string]$LocalAppData = $env:LOCALAPPDATA) {
+    [int]$Session = (Get-Process -Id $PID).SessionId, [string]$LocalAppData = $env:LOCALAPPDATA, [switch]$TransportOnly) {
     $result = [pscustomobject]@{ Backend = 'Unverified'; RtssTask = 'Unverified'; OneXConsoleStartup = 'Waiting for verified OEM components' }
     if ($OemStatus -eq 'Not applicable') { $result.OneXConsoleStartup = 'Not applicable' }
     try {
-        $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop)
+        $names = 'ONEXTweaks-Startup','ONEXTweaks-PowerAgent','ONEXTweaks-WidgetBridge','ONEXTweaks-RTSS','OneXConsole'
+        $tasks = @(Get-ScheduledTask -TaskPath '\' -TaskName $names -ErrorAction SilentlyContinue)
         if (!$Sid) { $Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
         if ($OemStatus -eq 'Installed') {
             $result.OneXConsoleStartup = Get-OneXConsoleGuiStartupState ($tasks | Where-Object TaskName -eq 'OneXConsole')
         }
         $result.RtssTask = Get-ONEXTweaksRtssTaskState ($tasks | Where-Object TaskName -eq 'ONEXTweaks-RTSS') $Sid
         $requiresHardware = $OemStatus -ne 'Not applicable'
-        $result.Backend = Get-ONEXTweaksBackendState $tasks $Sid $Session $requiresHardware $ExpectedFamily $LocalAppData
+        $result.Backend = Get-ONEXTweaksBackendState $tasks $Sid $Session $requiresHardware $ExpectedFamily $LocalAppData -TransportOnly:$TransportOnly
     } catch {
         Write-Verbose ("Runtime verification failed: " + $_.Exception.Message)
     }

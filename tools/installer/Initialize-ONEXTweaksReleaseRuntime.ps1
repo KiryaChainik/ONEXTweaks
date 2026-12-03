@@ -183,6 +183,28 @@ function Register-ONEXTweaksReleaseTask($Folder, [string]$Name, $Definition, [st
     Register-ONEXTweaksRuntimeTask $Folder $Name $Definition.Exe $Definition.Arguments $Owner $Definition.Purpose $TransactionId $enabled -Guarded:$Guarded
 }
 
+function Read-ONEXTweaksRuntimeManifest([string]$Path, [string]$ExpectedSha256) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item -isnot [IO.FileInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Expected a regular runtime manifest.'
+    }
+    $stream = [IO.File]::Open($item.FullName, 'Open', 'Read', 'Read')
+    try {
+        if ($stream.Length -lt 1 -or $stream.Length -gt 1048576) { throw 'Expected a bounded runtime manifest.' }
+        $bytes = [byte[]]::new([int]$stream.Length)
+        for ($offset = 0; $offset -lt $bytes.Length; $offset += $read) {
+            $read = $stream.Read($bytes, $offset, $bytes.Length - $offset)
+            if ($read -eq 0) { throw 'The runtime manifest changed while being read.' }
+        }
+        if ($stream.ReadByte() -ne -1) { throw 'The runtime manifest changed while being read.' }
+    } finally { $stream.Dispose() }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','') } finally { $sha.Dispose() }
+    if ($digest -ine $ExpectedSha256) { throw 'Runtime manifest hash differs from the trusted release metadata.' }
+    $manifest = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    return [pscustomobject]@{ Contents=$manifest; Directory=$item.DirectoryName }
+}
+
 function Get-ONEXTweaksRuntimePayload($Manifest, [string]$Directory, [string]$Root, [bool]$Hardware) {
     if ($Manifest.Schema -ne 1 -or $Manifest.Files -isnot [array]) { throw 'Invalid runtime manifest.' }
     $required = @('CompanionLauncher.exe','ONEXTweaks.DependencyManager.exe',
@@ -245,7 +267,7 @@ function Install-ONEXTweaksFirstRuntime($Folder, $Selection, $Files, [string[]]$
             $definitionByName[$name] = $definition
             $record = $pending.Tasks | Where-Object Name -ceq $name
             if ($record) {
-                if ((Get-ONEXTweaksTaskXmlDigest $task.Xml) -cne $record.DefinitionSha256) {
+                if (!(Test-ONEXTweaksTaskDefinition $record $task.Xml)) {
                     throw "The pending first installation found a changed task: $name"
                 }
             } else { Assert-ONEXTweaksPendingTaskOwnership $task $definition.Purpose $installId }
@@ -262,7 +284,7 @@ function Install-ONEXTweaksFirstRuntime($Folder, $Selection, $Files, [string[]]$
             }
             foreach ($task in $created) {
                 if (!$plan.Tasks.ContainsKey($task.Name) -or
-                    $plan.Tasks[$task.Name].DefinitionSha256 -cne (Get-ONEXTweaksTaskXmlDigest $task.Xml)) {
+                    !(Test-ONEXTweaksTaskDefinition $plan.Tasks[$task.Name] $task.Xml)) {
                     throw "The new runtime task could not be verified: $($task.Name)"
                 }
                 Set-ONEXTweaksReleaseTaskRights $task $definitionByName[$task.Name].Purpose $ownerSid
@@ -312,7 +334,7 @@ function Install-ONEXTweaksFirstRuntime($Folder, $Selection, $Files, [string[]]$
         $definition = Get-ONEXTweaksReleaseTaskDefinition $name $Root $ownerSid $Rtss
         $task = Register-ONEXTweaksReleaseTask $Folder $name $definition $ownerSid $installId -Guarded
         Assert-ONEXTweaksPendingTaskOwnership $task $definition.Purpose $installId
-        $pending.Tasks += [pscustomobject]@{Name=$name;DefinitionSha256=(Get-ONEXTweaksTaskXmlDigest $task.Xml)}
+        $pending.Tasks += (New-ONEXTweaksReleaseTaskReceipt $name $task.Xml)
         Write-ONEXTweaksInstallationRecord $JournalPath $pending -AllowReplace
         Set-ONEXTweaksReleaseTaskRights $task $definition.Purpose $ownerSid
         $task
@@ -451,7 +473,7 @@ try {
         }
         $selection | Add-Member -NotePropertyName Files -NotePropertyValue @($files.Values | ForEach-Object Row)
         $selection | Add-Member -NotePropertyName Tasks -NotePropertyValue @($createdTasks | ForEach-Object {
-            [pscustomobject]@{ Name=$_; DefinitionSha256=(Get-ONEXTweaksReleaseTaskDigest $_) }
+            New-ONEXTweaksReleaseTaskReceipt $_ (Export-ScheduledTask -TaskPath '\' -TaskName $_ -ErrorAction Stop)
         })
         $selection | Add-Member -NotePropertyName PowerStateOwned -NotePropertyValue $hardware
         Write-ONEXTweaksInstallationRecord $receipt $selection

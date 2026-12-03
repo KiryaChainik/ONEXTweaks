@@ -16,7 +16,7 @@ Tune power, cooling, controls, and display settings without leaving your game.</
   <a href="#support-the-project">Support</a>
 </p>
 
-ONEXTweaks runs inside **Xbox Game Bar** on Windows 11 x64. Open it with **Win + G** and use touch, a mouse, or the built-in controller. It's designed for the Intel ONEXPLAYER 3. On Intel ONEXPLAYER 3, beta.5 checks the hardware features exposed by compatible OneXConsole components. Controls appear when the corresponding hardware responds.
+ONEXTweaks runs inside **Xbox Game Bar** on Windows 11 x64. Open it with **Win + G** and use touch, a mouse, or the built-in controller. It's designed for the Intel ONEXPLAYER 3. ONEXTweaks checks the features available through compatible OneXConsole components and exposes the controls supported by your device.
 
 ## Take a tour
 
@@ -290,7 +290,7 @@ Compare the value in **Hash** with the SHA-256 shown on the release page.
 
 - **OneXConsole startup.** When the hardware checks pass, Setup disables the OneXConsole window's automatic launch if it was enabled. This keeps the two apps from competing for hardware controls. Its hardware components remain installed, and you can open the OneXConsole window manually.
 - **Beta certificates.** On a first beta install, Setup may ask you to trust the widget's signing certificate. Compare the publisher and fingerprint with the release details. Windows may also show a SmartScreen prompt. Standard installation uses normal Windows signature checks.
-- **Updating from an earlier beta.** Run the [installed ONEXTweaks uninstaller](#uninstall), then run the new Setup. Plan to set up your profiles again.
+- **Updating from a supported 1110 beta.** Run the 1111 Setup from your usual Windows account. It checks the existing installation before updating and keeps your profiles. If Windows requests a restart, run the same Setup again after signing in.
 
 ## Dependencies
 

@@ -15,6 +15,17 @@ The CI commands can also run locally with Windows PowerShell 5.1, Python 3, .NET
 
 Use a new output directory for each run.
 
+## Check Widget IPC on Windows
+
+Run the probe from the signed-in desktop with the candidate MSIX registered and its matching Bridge installed. Close the widget before each invocation so the test observes a fresh connection. Repeat after reopening Game Bar or restarting Bridge in the test VM.
+
+```powershell
+.\tests\Test-WidgetIpc.ps1
+.\tests\Test-WidgetIpc.ps1 -Mode Standalone
+```
+
+For a development Bridge, pass its absolute executable path with `-ExpectedBridgePath`. The probe waits for the widget's normal IPC initialization, checks the pipe server PID against the expected Windows process from the test script, and reports whether the widget could open the server process from AppContainer. Process query access is a capability check. Production widget connections do not use the report for trust decisions.
+
 ## Merge a pull request
 
 Use Python 3.11 or later and an authenticated GitHub CLI.

@@ -32,7 +32,7 @@ function Assert-ONEXTweaksProtectedStateDirectory([string]$StateDirectory) {
 function Get-ONEXTweaksReleaseStateDirectory([string]$CommonApplicationData = [Environment]::GetFolderPath('CommonApplicationData')) {
     $current = Join-Path $CommonApplicationData 'ONEXTweaksInstaller\Installation'
     $previous = Join-Path $CommonApplicationData 'ONEXTweaks\Installation'
-    $records = @('desktop-enrollment.json','owned-release.json','fresh-runtime.json','upgrade-1109.json','runtime-update-1110.json','onexconsole-handoff.json','pending-restart.json')
+    $records = @('desktop-enrollment.json','owned-release.json','fresh-runtime.json','upgrade-1109.json','runtime-update-1110.json','widget-update.json','onexconsole-handoff.json','pending-restart.json')
     $previousRecords = @($records | Where-Object { Test-Path -LiteralPath (Join-Path $previous $_) -ErrorAction Stop })
     if (!$previousRecords.Count) { return $current }
 
@@ -45,21 +45,56 @@ function Get-ONEXTweaksReleaseStateDirectory([string]$CommonApplicationData = [E
     return $previous
 }
 
-function Get-ONEXTweaksReleaseTaskDigest([string]$Name) {
-    return Get-ONEXTweaksTaskXmlDigest (Export-ScheduledTask -TaskPath '\' -TaskName $Name -ErrorAction Stop)
+function New-ONEXTweaksReleaseTaskReceipt([string]$Name, [string]$Xml) {
+    [pscustomobject]@{
+        Name = $Name
+        DefinitionSha256 = Get-ONEXTweaksTaskXmlDigest $Xml
+        CanonicalDefinitionSha256 = Get-ONEXTweaksTaskXmlDigest $Xml -IgnoreLogonUserCase
+    }
 }
 
-function Get-ONEXTweaksTaskXmlDigest([xml]$Xml) {
+function Get-ONEXTweaksTaskXmlDigest([xml]$Definition, [switch]$IgnoreLogonUserCase) {
+    [xml]$xml = $Definition.CloneNode($true)
     $ns = [Xml.XmlNamespaceManager]::new($xml.NameTable)
     $ns.AddNamespace('s','http://schemas.microsoft.com/windows/2004/02/mit/task')
     $settings = $xml.SelectSingleNode('/s:Task/s:Settings', $ns)
-    if (!$settings) { throw "Invalid registered task definition: $Name" }
+    if (!$settings) { throw 'Invalid registered task definition.' }
     $enabled = $settings.SelectSingleNode('s:Enabled', $ns)
     if ($enabled) { [void]$settings.RemoveChild($enabled) }
+    if ($IgnoreLogonUserCase) {
+        # Windows may change the spelling of this account without changing the trigger.
+        foreach ($user in $xml.SelectNodes('/s:Task/s:Triggers/s:LogonTrigger/s:UserId', $ns)) {
+            $user.InnerText = $user.InnerText.ToUpperInvariant()
+        }
+    }
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($xml.DocumentElement.OuterXml))).Replace('-','')
     } finally { $sha.Dispose() }
+}
+
+function Test-ONEXTweaksTaskDefinition($Row, [string]$Xml) {
+    if ($Row.PSObject.Properties['CanonicalDefinitionSha256']) {
+        return (Get-ONEXTweaksTaskXmlDigest $Xml -IgnoreLogonUserCase) -ieq $Row.CanonicalDefinitionSha256
+    }
+    if ((Get-ONEXTweaksTaskXmlDigest $Xml) -ieq $Row.DefinitionSha256) { return $true }
+
+    # Older receipts store the hash of one export. Try the two spellings
+    # Scheduler uses for the machine/domain part of a logon account.
+    [xml]$definition = $Xml
+    $ns = [Xml.XmlNamespaceManager]::new($definition.NameTable)
+    $ns.AddNamespace('s','http://schemas.microsoft.com/windows/2004/02/mit/task')
+    $users = $definition.SelectNodes('/s:Task/s:Triggers/s:LogonTrigger/s:UserId', $ns)
+    if ($users.Count -eq 1 -and $users[0].InnerText -cmatch '^([^\\]+)(\\[^\\]+)$') {
+        $domain = $Matches[1]
+        $user = $Matches[2]
+        foreach ($spelling in @($domain.ToUpperInvariant(),$domain.ToLowerInvariant())) {
+            if ($spelling -ceq $domain) { continue }
+            $users[0].InnerText = $spelling + $user
+            if ((Get-ONEXTweaksTaskXmlDigest $definition.OuterXml) -ieq $Row.DefinitionSha256) { return $true }
+        }
+    }
+    return $false
 }
 
 function Get-ONEXTweaksComTask($Folder, [string]$Name) {
@@ -106,23 +141,28 @@ function Test-ONEXTweaksRegisteredTask([string]$Name) {
 
 function Get-ONEXTweaksComOwnedTask($Plan, $Folder, [string]$Name) {
     if (!$Plan.Tasks.ContainsKey($Name)) { return }
-    $expected = $Plan.Tasks[$Name].DefinitionSha256
+    Find-ONEXTweaksMatchingComTask $Folder $Plan.Tasks[$Name] -OwnerSid $Plan.Receipt.OwnerSid
+}
+
+function Find-ONEXTweaksMatchingComTask($Folder, $Row, [ref]$VerifiedXml, [string]$OwnerSid) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $seen = $false
     do {
-        $task = Get-ONEXTweaksComTask $Folder $Name
+        $task = Get-ONEXTweaksComTask $Folder $Row.Name
         if ($task) {
             $seen = $true
-            if ((Get-ONEXTweaksTaskXmlDigest $task.Xml) -ieq $expected) {
-                if (!(Test-ONEXTweaksReleaseTaskAccess $task $Plan.Receipt.OwnerSid -RequireOwnerAccess)) {
-                    throw "Scheduled task permissions changed: $Name"
+            $xml = $task.Xml
+            if (Test-ONEXTweaksTaskDefinition $Row $xml) {
+                if ($OwnerSid -and !(Test-ONEXTweaksReleaseTaskAccess $task $OwnerSid -RequireOwnerAccess)) {
+                    throw "Scheduled task permissions changed: $($Row.Name)"
                 }
+                if ($null -ne $VerifiedXml) { $VerifiedXml.Value = $xml }
                 return $task
             }
         }
         Start-Sleep -Milliseconds 500
     } while ($watch.Elapsed.TotalSeconds -lt 12)
-    if ($seen) { throw "Scheduled task did not match its owned definition: $Name" }
+    if ($seen) { throw "Scheduled task did not match its owned definition: $($Row.Name)" }
 }
 
 function Get-ONEXTweaksOwnedFile([string]$Root, $Row) {
@@ -172,7 +212,8 @@ function Get-ONEXTweaksUninstallPlan([string]$StateDirectory,[string]$Root,[swit
         'ONEXTweaks-OneXConsoleHandoff')
     $tasks = @{}
     foreach ($row in $receipt.Tasks) {
-        if ($row.Name -cnotin $names -or $row.DefinitionSha256 -notmatch '^[a-fA-F0-9]{64}$' -or $tasks.ContainsKey($row.Name)) {
+        if ($row.Name -cnotin $names -or $row.DefinitionSha256 -notmatch '^[a-fA-F0-9]{64}$' -or $tasks.ContainsKey($row.Name) -or
+            ($row.PSObject.Properties['CanonicalDefinitionSha256'] -and $row.CanonicalDefinitionSha256 -notmatch '^[a-fA-F0-9]{64}$')) {
             throw 'Invalid release task receipt.'
         }
         $tasks[$row.Name] = $row
@@ -363,7 +404,7 @@ function Invoke-ONEXTweaksOwnerRemoval($Plan, [string]$Local, [bool]$Discard) {
 
 function Get-ONEXTweaksRemainingTask($Plan, [string]$Name) {
     if (!$Plan.Tasks.ContainsKey($Name)) { return }
-    $expected = $Plan.Tasks[$Name].DefinitionSha256
+    $row = $Plan.Tasks[$Name]
     for ($attempt = 0; $attempt -lt 8; $attempt++) {
         try {
             $tasks = @(Get-ScheduledTask -TaskPath '\' -TaskName $Name -ErrorAction Stop |
@@ -377,7 +418,8 @@ function Get-ONEXTweaksRemainingTask($Plan, [string]$Name) {
         if (!$tasks.Count -and !(Test-ONEXTweaksRegisteredTask $Name)) { return }
         if ($tasks.Count) {
             try {
-                if ((Get-ONEXTweaksReleaseTaskDigest $Name) -ieq $expected) { return $tasks[0] }
+                $xml = Export-ScheduledTask -TaskPath '\' -TaskName $Name -ErrorAction Stop
+                if (Test-ONEXTweaksTaskDefinition $row $xml) { return $tasks[0] }
             } catch {
                 if ($_.Exception.GetBaseException().HResult -ne -2147024894 -and
                     $_.FullyQualifiedErrorId -notmatch '^HRESULT 0x80070002(?:,|$)') { throw }
@@ -543,7 +585,7 @@ function Remove-ONEXTweaksOwnedMachineState($Plan) {
         }
         [IO.File]::Move($file, $destination)
     }
-    foreach ($name in 'power-agent-result.json','installer-hardware-ready.json','installer-hardware-ready.json.tmp','onexconsole-resume-error.json',
+    foreach ($name in 'power-agent-result.json','installer-hardware-ready.json','installer-hardware-ready.json.tmp','installer-hardware-probe.request','onexconsole-resume-error.json',
         'hardware-health.jsonl','hardware-health.jsonl.prev','fan-control-journal.new') {
         $report = Join-Path $directory $name
         if (Test-Path -LiteralPath $report -PathType Leaf) {
@@ -662,7 +704,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'OneXConsoleHandoff.ps1')
 $stateDirectory = Get-ONEXTweaksReleaseStateDirectory
 if ((Test-Path -LiteralPath (Join-Path $stateDirectory 'runtime-update-1110.json')) -or
-    (Test-Path -LiteralPath (Join-Path $stateDirectory 'fresh-runtime.json'))) {
+    (Test-Path -LiteralPath (Join-Path $stateDirectory 'fresh-runtime.json')) -or
+    (Test-Path -LiteralPath (Join-Path $stateDirectory 'widget-update.json'))) {
     throw 'Finish the pending runtime update with its Setup before uninstalling.'
 }
 $releaseRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'ONEXTweaks'

@@ -88,6 +88,7 @@ namespace XboxGamingBar
                 }
                 if (!OwnsOnexPipeUi() || !App.IsCurrentConnectedPipeClient(owner)) return false;
                 completed = await SyncOnexConnectedPageAsync(owner);
+                if (completed) await RecordWidgetIpcProbeAsync(owner);
                 return completed;
             }
             catch (Exception ex)
@@ -105,6 +106,36 @@ namespace XboxGamingBar
                         RemovePipeHandlers();
                     });
             }
+        }
+
+        private async Task RecordWidgetIpcProbeAsync(NamedPipeClient owner)
+        {
+            try
+            {
+                var folder = ApplicationData.Current.LocalFolder;
+                string arm = Path.Combine(folder.Path, "onex-widget-ipc-probe.arm");
+                if (!File.Exists(arm)) return;
+                Guid run;
+                using (var marker = new FileStream(arm, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new StreamReader(marker))
+                {
+                    if (marker.Length != 32 || !Guid.TryParseExact(reader.ReadToEnd(), "N", out run)) return;
+                }
+                var probe = owner.ProbeServerProcess();
+                if (!OwnsOnexPipeUi() || !App.IsCurrentConnectedPipeClient(owner)) return;
+                var report = new JsonObject
+                {
+                    ["run"] = JsonValue.CreateStringValue(run.ToString("N")),
+                    ["mode"] = JsonValue.CreateStringValue(widget == null ? "Standalone" : "GameBar"),
+                    ["widgetPid"] = JsonValue.CreateNumberValue(Windows.System.Diagnostics.ProcessDiagnosticInfo.GetForCurrentProcess().ProcessId),
+                    ["serverPid"] = JsonValue.CreateNumberValue(probe.ServerPid),
+                    ["pipeError"] = JsonValue.CreateNumberValue(probe.PipeError),
+                    ["processError"] = JsonValue.CreateNumberValue(probe.ProcessError)
+                };
+                var reportFile = await folder.CreateFileAsync("onex-widget-ipc-probe.json", CreationCollisionOption.ReplaceExisting);
+                await FileIO.WriteTextAsync(reportFile, report.Stringify());
+            }
+            catch (Exception error) { Logger.Warn($"Widget IPC probe failed: {error.Message}"); }
         }
 
         /// <summary>

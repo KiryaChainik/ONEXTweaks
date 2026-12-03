@@ -28,7 +28,8 @@ internal sealed class PowerChannel : IDisposable
     private long sessionGeneration, nextSessionGeneration;
     private DateTimeOffset lastStart;private bool disposed;
     internal bool SupportsGameLighting {get;private set;}
-    internal bool HardwareConfigured { get; } = !InstalledBridge || File.Exists(AgentImage);
+    // Both Bridge layouts use the same installed agent. A dev build can also run on a desktop without it.
+    internal bool HardwareConfigured { get; } = File.Exists(AgentImage);
     internal bool Connected => pipe?.IsConnected == true;
     internal long SessionGeneration => Volatile.Read(ref sessionGeneration);
     internal bool ShuttingDown { get; private set; }

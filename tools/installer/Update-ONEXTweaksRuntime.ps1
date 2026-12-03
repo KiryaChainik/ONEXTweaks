@@ -35,7 +35,7 @@ function Get-ONEXTweaksRuntimeTaskSnapshot($Folder, $Rows, [string[]]$NewNames, 
     foreach ($row in $Rows) {
         $task = Get-ONEXTweaksComTask $Folder $row.Name
         if (!$task) { $missing.Add($row.Name); continue }
-        if ((Get-ONEXTweaksTaskXmlDigest $task.Xml) -ine $row.DefinitionSha256 -or
+        if (!(Test-ONEXTweaksTaskDefinition $row $task.Xml) -or
             ($OwnerSid -and !(Test-ONEXTweaksReleaseTaskAccess $task $OwnerSid -RequireOwnerAccess))) {
             $conflicts.Add($row.Name)
         } elseif ($task.Enabled) { $enabled.Add($row.Name) }
@@ -106,7 +106,7 @@ if ($Action -ne 'Assess' -and ($installedPackage.Count -ne 1 -or $installedPacka
 
 function Get-ONEXTweaksHotfixTask($Row) {
     $task = Get-ONEXTweaksComTask $scheduler.Tasks $Row.Name
-    if (!$task -or (Get-ONEXTweaksTaskXmlDigest $task.Xml) -ine $Row.DefinitionSha256) {
+    if (!$task -or !(Test-ONEXTweaksTaskDefinition $Row $task.Xml)) {
         throw "Missing or changed release task: $($Row.Name)"
     }
     if (!(Test-ONEXTweaksReleaseTaskAccess $task $OwnerSid)) { throw "Scheduled task permissions changed: $($Row.Name)" }
@@ -190,7 +190,7 @@ function Enable-ONEXTweaksHotfixRuntime($Receipt, [string[]]$Enabled, [string[]]
 }
 
 function Assert-ONEXTweaksHotfixFolder($Plan) {
-    $transient = @('power-agent-result.json','installer-hardware-ready.json','installer-hardware-ready.json.tmp',
+    $transient = @('power-agent-result.json','installer-hardware-ready.json','installer-hardware-ready.json.tmp','installer-hardware-probe.request',
         'onexconsole-resume-error.json','hardware-health.jsonl','hardware-health.jsonl.prev','fan-control-journal','fan-control-journal.new',
         'game-lighting-lease.json','game-lighting-lease.json.tmp','home-oem-settings.json.tmp','boost-modes.json.tmp')
     foreach ($file in Get-ONEXTweaksPrivateFiles $Plan.Root) {
@@ -472,7 +472,7 @@ try {
             $task = Register-ONEXTweaksReleaseTask $scheduler $name $definition $OwnerSid $id -Guarded
             if (!$task) { throw "Windows did not register the repaired task: $name" }
             Assert-ONEXTweaksPendingTaskOwnership $task $definition.Purpose $id
-            $journal.CreatedTasks += [pscustomobject]@{Name=$name;DefinitionSha256=(Get-ONEXTweaksTaskXmlDigest $task.Xml)}
+            $journal.CreatedTasks += New-ONEXTweaksReleaseTaskReceipt $name $task.Xml
             Write-ONEXTweaksRuntimeRecord $journalPath $journal
             Set-ONEXTweaksReleaseTaskRights $task $definition.Purpose $OwnerSid
         }

@@ -21,6 +21,11 @@ namespace ONEXTweaks.DependencyManager
  internal static class Program
  {
   private static readonly string Dev=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ONEXTweaks","dev");
+#if ONEXTWEAKS_INSTALLED_DISTRIBUTION
+  private const bool InstalledDistribution=true;
+#else
+  private const bool InstalledDistribution=false;
+#endif
   private static readonly string WidgetFamily=typeof(Program).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
    .Single(attribute=>attribute.Key=="OnexWidgetPackageFamily").Value;
   internal static readonly string Local=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Packages",WidgetFamily,"LocalState");
@@ -70,7 +75,7 @@ namespace ONEXTweaks.DependencyManager
     if(request.action=="check"){
      foreach(var d in Policy.Definitions){
       var row=state.rows.Single(r=>r.id==d.Id);Publish("checking","Checking "+d.Name+"…");
-      try{await Check(d,row);}catch(Exception e){row.status="Check failed";row.detail=Safe(e);row.canUpdate=false;row.lastChecked=DateTimeOffset.UtcNow.ToString("O");}
+      try{ShowRelease(d,row,await FetchRelease(d));}catch(Exception e){row.status="Check failed";row.detail=Safe(e);row.canUpdate=false;row.lastChecked=DateTimeOffset.UtcNow.ToString("O");}
      }
      var oem=state.rows.Single(x=>x.id=="onexdrivers");
      try{
@@ -90,25 +95,27 @@ namespace ONEXTweaks.DependencyManager
     if(request.action=="update"){
      var d=Policy.Definitions.SingleOrDefault(x=>x.Id==request.component)??throw new InvalidOperationException("Unknown component.");
      var row=state.rows.Single(x=>x.id==d.Id);
-     Publish("checking","Checking the official release again…");await Check(d,row);
-     if(request.expectedVersion!=row.latest)throw new InvalidOperationException("The release changed. Run Check for updates again.");
-     Policy.CanInstall(d,row.current,row.latest,CaptureActive());
+     Publish("checking","Checking the official release again…");
+     var release=await FetchRelease(d);
+     Policy.CanInstall(d,row.current,release.Tag,CaptureActive());
+     var installer=release.ConfirmSelection(request.expectedVersion,row);
      Publish("downloading","Downloading "+d.Name+" from its official release…");
-     string file=await Download(d,row,p=>Publish("downloading","Downloading "+d.Name+": "+p+"%"));
+     string file=await Download(installer,p=>Publish("downloading","Downloading "+d.Name+": "+p+"%"));
      try{
       using(var held=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
-      Publish("verifying","Checking the downloaded file and publisher…");VerifySignature(file,d);
-      Policy.CanInstall(d,Installed(d.Id).Item1,row.latest,CaptureActive());
+      Publish("verifying","Checking the downloaded file and publisher…");
+      VerifyBytes(held,installer);VerifySignature(held.Name,d);
+      Policy.CanInstall(d,Installed(d.Id).Item1,release.Tag,CaptureActive());
       Publish("installing","Opening the Windows installer. Administrator permission may be requested. Keep this device powered on.");
       // Official interactive installer; do not invent silent switches or initiate a restart.
       var preferences=PreferenceHashes();string power=PowerSignature();
-      int code;using(var process=Process.Start(new ProcessStartInfo(file){UseShellExecute=true,Verb="runas",WorkingDirectory=Path.GetDirectoryName(file)})){
+      int code;using(var process=Process.Start(new ProcessStartInfo(held.Name){UseShellExecute=true,Verb="runas",WorkingDirectory=Path.GetDirectoryName(held.Name)})){
        if(process==null)throw new IOException("Windows did not start the installer.");while(!process.WaitForExit(1000))Publish("installing","Waiting for the Windows installer. Finish or cancel its window to continue.");code=process.ExitCode;
       }
       if(code!=0&&code!=3010&&code!=1641)throw new IOException(code==1602?"Installation was cancelled.":"Installer returned error "+code+".");
       state.rebootRequired=code==3010||code==1641;state.rows=Inventory();
       var after=state.rows.Single(x=>x.id==d.Id);
-      if(!state.rebootRequired&&(string.IsNullOrEmpty(after.current)||Policy.VersionOf(after.current)<Policy.VersionOf(row.latest)))
+      if(!state.rebootRequired&&(string.IsNullOrEmpty(after.current)||Policy.VersionOf(after.current)<release.Version))
        throw new IOException("The installed version did not change. If the installer requested a restart, restart Windows and refresh.");
       bool prefsSame=preferences.OrderBy(x=>x.Key).SequenceEqual(PreferenceHashes().OrderBy(x=>x.Key));
       bool powerSame=power==PowerSignature();
@@ -137,9 +144,9 @@ namespace ONEXTweaks.DependencyManager
    foreach(var d in Policy.Definitions){
     var current=Installed(d.Id);var row=new Row{id=d.Id,name=d.Name,purpose=d.Purpose,current=current.Item1,installed=!string.IsNullOrEmpty(current.Item1),service=current.Item2,source="https://github.com/"+d.Repository+"/releases",bundled=d.Id=="viiper",status="Not checked",detail=d.Id=="viiper"?current.Item2:"Installed state: "+current.Item2};
     var old=cached.FirstOrDefault(x=>x.id==row.id);
-    if(old!=null){row.latest=old.latest;row.released=old.released;row.lastChecked=old.lastChecked;row.asset=old.asset;row.url=old.url;row.size=old.size;row.digest=old.digest;
+    if(old!=null){row.latest=old.latest;row.released=old.released;row.lastChecked=old.lastChecked;row.asset=old.asset;row.assetId=old.assetId;row.url=old.url;row.size=old.size;row.digest=old.digest;
      try{row.status=string.IsNullOrEmpty(old.latest)?"Not checked":Policy.Compare(row.current,old.latest);}catch{row.status="Version unknown";}
-     try{row.canUpdate=old.canUpdate&&(string.IsNullOrEmpty(row.current)||Policy.VersionOf(row.latest)>Policy.VersionOf(row.current));}catch{row.canUpdate=false;}
+     try{row.canUpdate=old.canUpdate&&row.assetId>0&&Policy.HasSha256(row.digest)&&(string.IsNullOrEmpty(row.current)||Policy.VersionOf(row.latest)>Policy.VersionOf(row.current));}catch{row.canUpdate=false;}
      if(old.status=="Check failed"){row.status="Check failed";row.detail=old.detail;row.canUpdate=false;}}
     if(!row.installed)row.status="Not installed";rows.Add(row);
    }
@@ -177,7 +184,8 @@ namespace ONEXTweaks.DependencyManager
   private static Tuple<string,string> Installed(string id)
   {
    if(id=="viiper"){
-    string file=Path.Combine(Dev,@"project\src\ONEXTweaks.WidgetBridge\bin\Release\net10.0-windows\libVIIPER.dll");
+    string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"ONEXTweaks");
+    string file=ViiperPath(root,Dev,InstalledDistribution);
     if(File.Exists(file)&&Hash(file)==ViiperHash)return Tuple.Create("0.9.0","Bundled library verified");
     return Tuple.Create((string)null,File.Exists(file)?"Library changed or unrecognised":"Not installed");
    }
@@ -187,6 +195,13 @@ namespace ONEXTweaks.DependencyManager
      try{using(var query=new ManagementObjectSearcher("SELECT State FROM Win32_SystemDriver WHERE Name='"+service+"'"))foreach(ManagementObject o in query.Get())status=Convert.ToString(o["State"]);}catch(ManagementException){}
     }
    }return Tuple.Create(version,status);
+  }
+  internal static string ViiperPath(string product,string dev,bool installedDistribution)
+  {
+   // Both development and release MSIX put this executable in Helpers.
+   if(installedDistribution)
+    return Path.Combine(product,"WidgetBridge","libVIIPER.dll");
+   return Path.Combine(dev,@"project\src\ONEXTweaks.WidgetBridge\bin\Release\net10.0-windows\libVIIPER.dll");
   }
   private const string ViiperHash="879B4DD556A8A5374957995406C749CD92CBB865D4E0632BD9C37E88A28C12C9";
   internal static string Uninstall(string id)
@@ -199,42 +214,56 @@ namespace ONEXTweaks.DependencyManager
    }return null;
   }
   private static void SaveCache()=>Atomic(Path.Combine(Local,"onex-drivers-cache.json"),Json.Serialize(state.rows));
-  private static async Task Check(Definition d,Row row)
+  private static async Task<OfficialRelease> FetchRelease(Definition d)
   {
    using(var client=Client())using(var response=await client.GetAsync("https://api.github.com/repos/"+d.Repository+"/releases/latest")){
     if(!response.IsSuccessStatusCode)throw new IOException((int)response.StatusCode==403?"GitHub rate limit reached. Try again later.":"GitHub returned HTTP "+(int)response.StatusCode+".");
     var data=Json.Deserialize<Dictionary<string,object>>(await response.Content.ReadAsStringAsync());
     if((bool)data["draft"]||(bool)data["prerelease"])throw new IOException("GitHub did not return a stable public release.");
-    row.latest=(string)data["tag_name"];var version=Policy.VersionOf(row.latest);
-    row.released=(string)data["published_at"];row.lastChecked=DateTimeOffset.UtcNow.ToString("O");row.status=Policy.Compare(row.current,row.latest);row.canUpdate=false;
-    var assets=((IEnumerable)data["assets"]).Cast<Dictionary<string,object>>().Where(x=>Policy.AssetAllowed(d,(string)x["name"],(string)x["browser_download_url"],Convert.ToInt64(x["size"]))).ToArray();
-    if(assets.Length!=1){row.detail="No unique compatible Windows x64 package in this release.";return;}
-    var asset=assets[0];row.asset=(string)asset["name"];row.url=(string)asset["browser_download_url"];row.size=Convert.ToInt64(asset["size"]);object digest;row.digest=asset.TryGetValue("digest",out digest)?digest as string:null;
-    row.canUpdate=d.Id!="viiper"&&Policy.Compatible(d,version)&&(string.IsNullOrEmpty(row.current)||version>Policy.VersionOf(row.current));
-    row.detail=d.Id=="viiper"?"Bundled library: updates are included in compatible ONEXTweaks releases.":!Policy.Compatible(d,version)?"New release requires ONEXTweaks compatibility review.":"Official stable Windows x64 release. The Windows installer may request administrator permission.";
+    var assets=((IEnumerable)data["assets"]).Cast<Dictionary<string,object>>().Select(x=>
+     new ReleaseAsset(Convert.ToInt64(x["id"]),(string)x["name"],(string)x["browser_download_url"],Convert.ToInt64(x["size"]),x.TryGetValue("digest",out var digest)?digest as string:null));
+    return new OfficialRelease(d,(string)data["tag_name"],(string)data["published_at"],assets);
    }
+  }
+  internal static void ShowRelease(Definition d,Row row,OfficialRelease release)
+  {
+   row.latest=release.Tag;row.released=release.Published;row.lastChecked=DateTimeOffset.UtcNow.ToString("O");row.status=Policy.Compare(row.current,row.latest);
+   var asset=release.Asset;row.assetId=asset?.Id??0;row.asset=asset?.Name;row.url=asset?.Url;row.size=asset?.Size??0;row.digest=asset?.Digest;row.canUpdate=false;
+   if(asset==null){row.detail="No unique compatible Windows x64 package in this release.";return;}
+   if(d.Id=="viiper"){row.detail="Bundled library: updates are included in compatible ONEXTweaks releases.";return;}
+   if(!Policy.Compatible(d,release.Version)){row.detail="New release requires ONEXTweaks compatibility review.";return;}
+   if(!Policy.HasSha256(asset.Digest)){row.detail="The official release is missing a valid SHA-256 digest.";return;}
+   row.canUpdate=string.IsNullOrEmpty(row.current)||release.Version>Policy.VersionOf(row.current);
+   row.detail="Official stable Windows x64 release. The Windows installer may request administrator permission.";
   }
   private static HttpClient Client()
   {var c=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(30)};c.DefaultRequestHeaders.UserAgent.ParseAdd("ONEXTweaks/0.29.367");c.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");return c;}
-  private static async Task<string> Download(Definition d,Row row,Action<int> progress)
+  private static async Task<string> Download(ReleaseAsset asset,Action<int> progress)
   {
-   if(!Policy.AssetAllowed(d,row.asset,row.url,row.size))throw new IOException("Untrusted release asset.");
-   string directory=Path.Combine(Local,"DriverDownloads");Directory.CreateDirectory(directory);string target=Path.Combine(directory,Guid.NewGuid().ToString("N")+"-"+row.asset);
-   try{Uri uri=new Uri(row.url);using(var client=Client()){
+   string directory=Path.Combine(Local,"DriverDownloads");Directory.CreateDirectory(directory);string target=Path.Combine(directory,Guid.NewGuid().ToString("N")+"-"+asset.Name);
+   try{Uri uri=new Uri(asset.Url);using(var client=Client()){
     for(int n=0;n<6;n++){
      if(!Policy.RedirectAllowed(uri))throw new IOException("Untrusted download redirect.");
      using(var response=await client.GetAsync(uri,HttpCompletionOption.ResponseHeadersRead)){
       if((int)response.StatusCode>=300&&(int)response.StatusCode<400){uri=new Uri(uri,response.Headers.Location??throw new IOException("Missing redirect destination."));continue;}
       response.EnsureSuccessStatusCode();using(var input=await response.Content.ReadAsStreamAsync())using(var output=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
-       byte[] buffer=new byte[65536];long total=0;int read,last=-1;using(var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(5)))while((read=await input.ReadAsync(buffer,0,buffer.Length,deadline.Token))>0){total+=read;if(total>row.size)throw new IOException("Download exceeds official size.");await output.WriteAsync(buffer,0,read);int p=(int)(total*100/row.size);if(p!=last){last=p;progress(p);}}if(total!=row.size)throw new IOException("Download is incomplete.");
+       byte[] buffer=new byte[65536];long total=0;int read,last=-1;using(var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(5)))while((read=await input.ReadAsync(buffer,0,buffer.Length,deadline.Token))>0){total+=read;if(total>asset.Size)throw new IOException("Download exceeds official size.");await output.WriteAsync(buffer,0,read);int p=(int)(total*100/asset.Size);if(p!=last){last=p;progress(p);}}if(total!=asset.Size)throw new IOException("Download is incomplete.");
       }
-      if(!string.IsNullOrEmpty(row.digest)&&(!row.digest.StartsWith("sha256:",StringComparison.Ordinal)||!Hash(target).Equals(row.digest.Substring(7),StringComparison.OrdinalIgnoreCase)))throw new IOException("Official SHA256 does not match.");
       return target;
      }
     }throw new IOException("Too many download redirects.");
    }}catch{TryDelete(target);throw;}
   }
-  private static string Hash(string file){using(var sha=SHA256.Create())using(var stream=File.OpenRead(file))return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");}
+  private static string Hash(string file){using(var stream=File.OpenRead(file))return Hash(stream);}
+  private static string Hash(FileStream stream){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");}
+  internal static string VerifyBytes(FileStream held,ReleaseAsset asset)
+  {
+   if(held.Length!=asset.Size)throw new InvalidOperationException("Download size does not match the official release.");
+   held.Position=0;string hash=Hash(held);
+   if(!Policy.HasSha256(asset.Digest)||!string.Equals("sha256:"+hash,asset.Digest,StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("Official SHA256 does not match.");
+   return hash;
+  }
   private static void TryDelete(string file){try{File.Delete(file);}catch(IOException){}catch(UnauthorizedAccessException){}}
   private static void VerifySignature(string file,Definition d)
   {
@@ -247,8 +276,11 @@ namespace ONEXTweaks.DependencyManager
   {
    Directory.CreateDirectory(Local);var results=new List<object>();
    foreach(var d in Policy.Definitions.Where(d=>d.Id!="viiper")){
-    var row=new Row{id=d.Id};await Check(d,row);string file=await Download(d,row,p=>{});
-    try{VerifySignature(file,d);results.Add(new{id=d.Id,version=row.latest,sha256=Hash(file),signatureValid=true,installerExecuted=false});}finally{TryDelete(file);}
+    var release=await FetchRelease(d);var asset=release.RequireInstaller();string file=await Download(asset,p=>{});
+    try{using(var held=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
+     string hash=VerifyBytes(held,asset);VerifySignature(held.Name,d);
+     results.Add(new{id=d.Id,version=release.Tag,sha256=hash,signatureValid=true,installerExecuted=false});
+    }}finally{TryDelete(file);}
    }Atomic(report,Json.Serialize(new{passed=true,realOfficialMetadataAndDownloads=true,checks=results,installerExecuted=false}));
   }
  }
