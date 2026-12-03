@@ -9,15 +9,17 @@ if ($errors.Count) { throw ($errors | Out-String) }
 $branches = @($ast.FindAll({
     param($node)
     $node -is [Management.Automation.Language.IfStatementAst] -and
-        $node.Clauses[0].Item1.Extent.Text.Contains("'runtime-update-1110.json'")
+        $node.Clauses.Count -eq 2 -and $node.Clauses[1].Item1.Extent.Text.Contains('$runtimeUpdatePending')
 }, $true))
 if ($branches.Count -ne 1) { throw 'Expected one same-package runtime update branch in Setup.' }
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ('onextweaks-registration-' + [guid]::NewGuid().ToString('N'))
 $state = $root
 $runtimeArguments = @{}
-$metadata = @{ PackageFullName = 'ONEXTweaks.Widget_0.29.1110.2_x64__3a23eh8tyg7na' }
+$metadata = @{ PackageFullName = 'ONEXTweaks.Widget_0.29.1111.0_x64__3a23eh8tyg7na' }
 $OwnerSid = 'S-1-5-21-1-2-3-4'
+$updateArguments = @{ OwnerSid=$OwnerSid }
+$firstInstallPending = $false
 $healthyPackage = [pscustomobject]@{ PackageFullName = $metadata.PackageFullName; Status = 'Ok' }
 
 function Get-AppxPackage([string]$User, [string]$Name, [string]$PackageTypeFilter) {
@@ -89,7 +91,7 @@ try {
     [IO.File]::WriteAllText($receipt, 'Existing owned runtime')
     # Run the production branch as a script so its reboot exit code is captured.
     $branchScript = Join-Path $root 'SetupRuntimeBranch.ps1'
-    [IO.File]::WriteAllText($branchScript, $branches[0].Extent.Text)
+    [IO.File]::WriteAllText($branchScript, $branches[0].Clauses[1].Item2.Extent.Text.TrimStart('{').TrimEnd('}'))
     Test-UpdatePath 'Assess, Register, Read registration, Inspect, Stage'
     Test-UpdatePath 'Assess, Register, Read registration, Inspect, Stage' -Unhealthy
     Test-UpdatePath 'Assess, Register, Read registration, Inspect, Stage' -AlreadyRegistered
@@ -102,7 +104,7 @@ try {
     Test-UpdatePath 'Assess' -WrongOwner -ExpectedError 'The existing installation could not be verified*'
     Test-UpdatePath 'Assess' -Blocker 'Foreign task' -ExpectedError 'Foreign task'
     if ([IO.File]::ReadAllText($receipt) -cne 'Existing owned runtime') { throw 'Setup replaced the existing runtime ownership receipt.' }
-    'PASS Setup repairs the owned 1110 registration before inspecting or staging the runtime update.'
+    'PASS Setup repairs the owned registration before inspecting or staging the runtime update.'
 } finally {
     if ([IO.Directory]::Exists($root)) { [IO.Directory]::Delete($root, $true) }
 }

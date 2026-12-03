@@ -72,12 +72,21 @@ def build(args):
     installer = Path(__file__).resolve().parent
     widget_manifest = read_appx_manifest(args.widget)
     full_name = widget_identity(widget_manifest, args.package_family)
-    if args.rollback_widget:
-        rollback_identity = widget_identity(read_appx_manifest(args.rollback_widget), args.package_family)
-        if rollback_identity != "ONEXTweaks.Widget_0.29.1109.0_x64__3a23eh8tyg7na" or (
-            full_name != "ONEXTweaks.Widget_0.29.1110.0_x64__3a23eh8tyg7na"
-        ):
-            raise ValueError("The bundled legacy recovery path supports the reviewed 1109 to 1110 pair.")
+    rollbacks = args.rollback_widget or []
+    legacy = full_name == "ONEXTweaks.Widget_0.29.1110.0_x64__3a23eh8tyg7na"
+    expected_previous = set()
+    if legacy:
+        expected_previous.add("ONEXTweaks.Widget_0.29.1109.0_x64__3a23eh8tyg7na")
+    elif full_name == "ONEXTweaks.Widget_0.29.1111.0_x64__3a23eh8tyg7na":
+        expected_previous.update(f"ONEXTweaks.Widget_0.29.1110.{revision}_x64__3a23eh8tyg7na" for revision in range(3))
+    rollback_identities = {}
+    for path in rollbacks:
+        identity = widget_identity(read_appx_manifest(path), args.package_family)
+        if identity not in expected_previous:
+            raise ValueError("Rollback media must match the reviewed previous ONEXTweaks release.")
+        rollback_identities[path] = identity
+    if legacy and len(rollbacks) > 1:
+        raise ValueError("The 1109 migration uses one exact rollback package.")
     frameworks = find_frameworks(args.framework_dir, widget_manifest)
     outputs = {
         "CompanionLauncher.exe": args.launcher,
@@ -121,13 +130,27 @@ def build(args):
     metadata = {"PackageFullName": full_name, "PackageFamilyName": args.package_family,
                 "WidgetFile": widget.name, "WidgetSha256": digest(widget), "RuntimeManifestSha256": digest(manifest),
                 "RuntimeFiles": len(rows), "Frameworks": supplied, "WindowsRegistrationVerified": False}
-    if args.rollback_widget:
+    if legacy and rollbacks:
         rollback = args.output / "Rollback" / "ONEXTweaks-1109.msix"
-        copy_regular(args.rollback_widget, rollback)
+        copy_regular(rollbacks[0], rollback)
         for name in ("Update-ONEXTweaksRelease.ps1", "ONEXTweaksLegacy1109.ps1"):
             copy_regular(installer / name, args.output / "Setup" / "Installer" / name)
         metadata["RollbackFile"] = r"Rollback\ONEXTweaks-1109.msix"
         metadata["RollbackSha256"] = digest(rollback)
+    elif rollbacks:
+        name = "Update-ONEXTweaksWidgetVersion.ps1"
+        copy_regular(installer / name, args.output / "Setup" / "Installer" / name)
+        variants = {}
+        for path in rollbacks:
+            with ZipFile(path) as archive:
+                block_map = hashlib.sha256(archive.read("AppxBlockMap.xml")).hexdigest().upper()
+            if block_map in variants:
+                continue
+            name = f"ONEXTweaks-1110-{block_map}.msix"
+            copy_regular(path, args.output / "Rollback" / name)
+            variants[block_map] = {"File": f"Rollback\\{name}", "Sha256": digest(path), "BlockMapSha256": block_map,
+                                   "PackageFullName": rollback_identities[path]}
+        metadata["RollbackVariants"] = list(variants.values())
     (args.output / "test-bundle.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(metadata))
 
@@ -136,7 +159,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package-family", required=True)
     parser.add_argument("--framework-dir", type=Path)
-    parser.add_argument("--rollback-widget", type=Path)
+    parser.add_argument("--rollback-widget", type=Path, action="append")
     for name in ("widget", "bridge", "launcher", "dependency-manager", "power-agent", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     build(parser.parse_args())

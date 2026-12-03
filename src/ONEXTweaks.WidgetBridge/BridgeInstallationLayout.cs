@@ -14,6 +14,8 @@ internal static class BridgeInstallationLayout
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ONEXTweaks", "dev", "project");
     internal static string DevelopmentImage => Path.Combine(DevelopmentProject, "src", "ONEXTweaks.WidgetBridge",
         "bin", "Release", "net10.0-windows", BridgeFileName);
+    internal static string DevelopmentCalibratorImage => Path.Combine(DevelopmentProject, "artifacts",
+        "LedCalibrator", "ONEXTweaksLedCalibrator.exe");
     // Retain the existing data root and lease across the change of executable location.
     internal static string Reports => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ONEXTweaks", "dev", "Reports");

@@ -269,21 +269,20 @@ internal sealed class SetupWindow : Form
         close.Enabled = false;
         progress.Visible = true;
         progress.Style = ProgressBarStyle.Marquee;
+        var output = new System.Text.StringBuilder();
         string final = "";
         try
         {
             int exit = await Task.Run(() => Setup.Run(desktop, message => BeginInvoke(new Action(() => status.Text = message)),
-                line => System.Diagnostics.Trace.WriteLine(line), line => final = line,
+                line => { if (output.Length < 8000) output.AppendLine(line); }, line => final = line,
                 message => (bool)Invoke(new Func<bool>(() => MessageBox.Show(this, message, "ONEXTweaks signing certificate",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes))));
             ExitCode = exit;
             if (String.IsNullOrEmpty(final)) final = "Setup exited with code " + exit + ".";
             status.Text = final;
             if (exit == Setup.Canceled) install.Enabled = true;
-            if (exit != 0 && exit != 3010 && exit != Setup.Canceled)
-            {
-                MessageBox.Show(this, final, "ONEXTweaks Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+            if (exit != 0 && exit != 3010 && output.Length != 0)
+                MessageBox.Show(this, output.ToString(), "ONEXTweaks Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch (Exception error) { ExitCode = 1; status.Text = error.Message; }
         finally

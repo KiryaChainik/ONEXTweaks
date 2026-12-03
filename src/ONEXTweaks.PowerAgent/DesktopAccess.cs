@@ -156,16 +156,18 @@ namespace ONEXTweaks.Power
             return session != 0 && session != UInt32.MaxValue && session == active;
         }
 
-        internal static string ReadWhileActive(StreamReader reader, uint session)
+        internal static string ReadWhileActive(StreamReader reader, uint session, Action sampleInstallerHardware)
         {
             Task<string> pending = ReadBoundedAsync(reader);
-            while (!pending.IsCompleted && Task.WaitAny(new Task[] { pending }, 1000) < 0)
+            while (IsActive(session))
             {
-                if (IsActive(session)) continue;
-                pending.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-                return null; // The caller restores the hardware and closes the old session's pipe.
+                // A stream of fast requests must not starve the installer probe.
+                sampleInstallerHardware();
+                if (pending.IsCompleted || Task.WaitAny(new Task[] { pending }, 500) >= 0)
+                    return pending.GetAwaiter().GetResult();
             }
-            return pending.GetAwaiter().GetResult();
+            pending.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            return null; // The caller restores the hardware and closes the old session's pipe.
         }
 
         private static async Task<string> ReadBoundedAsync(StreamReader reader)

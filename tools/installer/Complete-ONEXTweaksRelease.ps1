@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory, ParameterSetName='Restore')][switch]$RestoreOneXConsoleStartup
 )
 
-function Get-ONEXTweaksReleaseReadiness($Plan, $Package, $Runtime, $Components, [bool]$HardwareRequired, [bool]$RestartPending) {
+function Get-ONEXTweaksReleaseReadiness($Plan, $Package, $Runtime, $Components, [bool]$HardwareRequired, [bool]$RestartPending, [bool]$HardwareVerified) {
     if ($Package.PackageFullName -cne $Plan.Receipt.PackageFullName -or $Package.PackageFamilyName -cne $Plan.Receipt.PackageFamilyName -or
         $Package.Status -ne 'Ok' -or $Package.Architecture -ne 'x64') { return 'Widget registration unconfirmed' }
     if ($RestartPending) { return 'Windows restart required' }
@@ -20,6 +20,7 @@ function Get-ONEXTweaksReleaseReadiness($Plan, $Package, $Runtime, $Components, 
     if ($Runtime.Backend -ne 'Healthy') { return $Runtime.Backend }
     if ($Runtime.RtssTask -ne 'Ready') { return 'RTSS startup task unconfirmed' }
     if ($Runtime.RtssSession -ne 'Running') { return 'RTSS is not running in the widget owner session' }
+    if ($HardwareRequired -and !$HardwareVerified) { return 'Waiting for protected PowerAgent hardware readback' }
     return 'Ready'
 }
 
@@ -85,19 +86,43 @@ function Test-ONEXTweaksOemGuiForOwner([string]$Sid, [int]$Session) {
         $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq $oneXConsolePrerequisite.Publisher
 }
 
-function Test-ONEXTweaksOemHardwareProbe($Plan, [datetime]$Boot) {
+function Request-ONEXTweaksOemHardwareProbe($Plan) {
+    $directory = Join-Path $Plan.Root 'PowerAgent'
+    Assert-ONEXTweaksProtectedItem $directory
+    $path = Join-Path $directory 'installer-hardware-probe.request'
+    if (Test-Path -LiteralPath $path) {
+        Assert-ONEXTweaksProtectedItem $path
+        $now = [datetime]::UtcNow
+        $age = $now - [IO.File]::GetLastWriteTimeUtc($path)
+        if ($age.TotalSeconds -ge 0 -and $age.TotalSeconds -lt 45) {
+            return $age.TotalSeconds -ge 20
+        } else {
+            [IO.File]::SetLastWriteTimeUtc($path, $now)
+        }
+    } else {
+        [IO.File]::Open($path, 'CreateNew', 'Write', 'Read').Dispose()
+    }
+    return $false
+}
+
+function Test-ONEXTweaksOemHardwareProbe($Plan, [datetime]$Boot, [int]$ExpectedSession = 0) {
     $relative = 'PowerAgent\ONEXTweaks.PowerAgent.exe'
     $path = Join-Path $Plan.Root 'PowerAgent\installer-hardware-ready.json'
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
-    $item = Get-Item -LiteralPath $path -Force
-    if ($item.Length -gt 4096 -or $item.LastWriteTimeUtc -lt $Boot) { return $false }
-    Assert-ONEXTweaksProtectedItem $path
-    $proof = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    try {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($item.Length -gt 4096 -or $item.LastWriteTimeUtc -lt $Boot) { return $false }
+        Assert-ONEXTweaksProtectedItem $path
+        $proof = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    } catch [Management.Automation.ItemNotFoundException], [IO.FileNotFoundException] { return $false }
     if ($proof.schema -ne 3 -or $proof.samples -ne 3 -or
-        (($proof.tdpWritable -isnot [bool] -or !$proof.tdpWritable) -and ($proof.fan -isnot [bool] -or !$proof.fan)) -or
+        $proof.fan -isnot [bool] -or $proof.tdpWritable -isnot [bool] -or (!$proof.fan -and !$proof.tdpWritable) -or
         $proof.tdp -isnot [bool] -or !$proof.tdp -or $proof.processId -notmatch '^[0-9]+$' -or
-        $proof.ownerSession -notmatch '^[1-9][0-9]*$') { return $false }
-    $stamp = [DateTimeOffset]::Parse($proof.utc, [Globalization.CultureInfo]::InvariantCulture)
+        $proof.ownerSession -notmatch '^[1-9][0-9]*$' -or
+        ($ExpectedSession -gt 0 -and $proof.ownerSession -ne $ExpectedSession)) { return $false }
+    $stamp = if ($proof.utc -is [string]) {
+        [DateTimeOffset]::Parse($proof.utc, [Globalization.CultureInfo]::InvariantCulture)
+    } else { [DateTimeOffset]$proof.utc }
     $age = [DateTimeOffset]::UtcNow - $stamp
     if ($stamp.UtcDateTime -lt $Boot -or $age.TotalSeconds -lt 0 -or $age.TotalSeconds -gt 15) { return $false }
     $exe = Join-Path $Plan.Root $relative
@@ -108,6 +133,22 @@ function Test-ONEXTweaksOemHardwareProbe($Plan, [datetime]$Boot) {
     $owners = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$($proof.ownerSession)" |
         ForEach-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid } | Sort-Object -Unique)
     return $owners.Count -eq 1 -and $owners[0] -ceq $Plan.Receipt.OwnerSid
+}
+
+function Wait-ONEXTweaksOemHardwareProbe($Plan, [datetime]$Boot, [int]$ExpectedSession, [int]$TimeoutSeconds = 25) {
+    # Full release verification can take longer than the protected sampling request.
+    # Collect and validate its response inside one completion call.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $windowElapsed = $false
+    do {
+        if (Request-ONEXTweaksOemHardwareProbe $Plan) { $windowElapsed = $true }
+        if (Test-ONEXTweaksOemHardwareProbe $Plan $Boot $ExpectedSession) {
+            return [pscustomobject]@{ Verified=$true; WindowElapsed=$windowElapsed }
+        }
+        if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) { break }
+        Start-Sleep -Milliseconds 750
+    } while ($true)
+    return [pscustomobject]@{ Verified=$false; WindowElapsed=$windowElapsed }
 }
 
 function Restore-ONEXTweaksOemRestart($Plan, $SchedulerFolder) {
@@ -207,6 +248,7 @@ function Invoke-ONEXTweaksOemRestartResume($Plan, $Pending) {
                     if (!$task -or !$task.Enabled) { throw "Release task unavailable: $name" }
                     if ($task.State -notin @(2,4)) { $null = $task.Run($null) }
                 }
+                $null = Request-ONEXTweaksOemHardwareProbe $Plan
                 if (Test-ONEXTweaksOemHardwareProbe $Plan $boot) {
                     $result = Invoke-ONEXTweaksOneXConsoleHandoff -Operation CommitRestart -StateDirectory $state -UserSid $sid `
                         -BootId $bootId -OemStatus Installed -BackendState Healthy -SchedulerFolder $folder
@@ -258,7 +300,7 @@ if (!$ResumeOneXConsoleHandoff -and (Get-ONEXTweaksInteractiveSid) -cne $sid) { 
 $lockPath = Join-Path $state 'release-transaction.lock'
 Assert-ONEXTweaksProtectedItem $lockPath
 $access = if ($PSCmdlet.ParameterSetName -eq 'Report' -or $WhatIfPreference) { 'Read' } else { 'ReadWrite' }
-$lock = Open-ONEXTweaksCompletionLock $lockPath $access ([bool]$ResumeOneXConsoleHandoff)
+$lock = Open-ONEXTweaksCompletionLock $lockPath $access ([bool]($Complete -or $ResumeOneXConsoleHandoff))
 try {
     $fresh = Get-ONEXTweaksUninstallPlan $state $root -OwnerOnly:$ResumeOneXConsoleHandoff
     if (!$fresh -or $fresh.Digest -cne $plan.Digest) { throw 'The release receipt changed. Inspect the release again.' }
@@ -272,6 +314,10 @@ try {
     foreach ($file in $fresh.Files.Keys) {
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Owned release file unavailable: $file" }
     }
+    $schedulerFolder = Get-ONEXTweaksTaskFolder
+    foreach ($name in $fresh.Tasks.Keys) {
+        if (!(Get-ONEXTweaksComOwnedTask $fresh $schedulerFolder $name)) { throw "Owned release task is missing: $name" }
+    }
     foreach ($tool in @('Complete-ONEXTweaksRelease.ps1','Uninstall-ONEXTweaksRelease.ps1','OneXConsoleSetup.ps1','OneXConsoleHandoff.ps1','DriverPrerequisites.ps1','GameBarPrerequisite.ps1')) {
         $installed = Get-ONEXTweaksVerifiedTool $fresh "Tools\Installer\$tool"
         if ((Join-Path $PSScriptRoot $tool) -ine $installed) { throw 'Run release completion from its protected installed directory.' }
@@ -282,12 +328,6 @@ try {
             Invoke-ONEXTweaksOemRestartResume $fresh $pending
         }
         return
-    }
-    $taskFolder = Get-ONEXTweaksTaskFolder
-    foreach ($name in $fresh.Tasks.Keys) {
-        if (!(Get-ONEXTweaksComOwnedTask $fresh $taskFolder $name)) {
-            throw "Release task is missing: $name. Run Setup to repair the installation."
-        }
     }
     $profile = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -Name ProfileImagePath
     $local = Join-Path ([Environment]::ExpandEnvironmentVariables($profile.ProfileImagePath)) 'AppData\Local'
@@ -302,9 +342,6 @@ try {
     $requiresHardware = $hardware -eq 'Supported'
     $oem = Get-OneXConsolePrerequisiteState
     $session = (Get-Process -Id $PID).SessionId
-    $runtime = Get-ONEXTweaksRuntimeStatus $oem $packages[0].PackageFamilyName $sid $session $local
-    $rtssSession = if ($runtime.RtssTask -eq 'Ready') { Get-ONEXTweaksRtssSessionState $sid $session } else { 'Unavailable' }
-    $runtime | Add-Member -NotePropertyName RtssSession -NotePropertyValue $rtssSession
     $components = @(
         foreach ($component in $prerequisites) {
             if ($component.Service -eq 'PawnIO' -and !$requiresHardware) { continue }
@@ -313,7 +350,23 @@ try {
         [pscustomobject]@{ Name=$oneXConsolePrerequisite.Name; Status=$oem }
     )
     $restartPending = Test-ONEXTweaksMachineRestartPending $state $local
-    $ready = Get-ONEXTweaksReleaseReadiness $fresh $packages[0] $runtime $components $requiresHardware $restartPending
+    $runtime = Get-ONEXTweaksRuntimeStatus $oem $packages[0].PackageFamilyName $sid $session $local -TransportOnly
+    $runtime | Add-Member -NotePropertyName RtssSession -NotePropertyValue $(if ($runtime.RtssTask -eq 'Ready') { Get-ONEXTweaksRtssSessionState $sid $session } else { 'Unavailable' })
+    $hardwareVerified = $false
+    $probeWindowElapsed = $false
+    if ($requiresHardware -and $runtime.Backend -cin @('Healthy','Bridge report temporarily stale')) {
+        $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
+        $hardwareVerified = Test-ONEXTweaksOemHardwareProbe $fresh $boot $session
+        if (!$hardwareVerified -and $Complete -and !$WhatIfPreference -and !$restartPending -and
+            $runtime.RtssSession -eq 'Running' -and !@($components | Where-Object Status -notin @('Installed','Not applicable')).Count) {
+            $probe = Wait-ONEXTweaksOemHardwareProbe $fresh $boot $session
+            $probeWindowElapsed = $probe.WindowElapsed
+            $runtime = Get-ONEXTweaksRuntimeStatus $oem $packages[0].PackageFamilyName $sid $session $local -TransportOnly
+            $runtime | Add-Member -NotePropertyName RtssSession -NotePropertyValue $(if ($runtime.RtssTask -eq 'Ready') { Get-ONEXTweaksRtssSessionState $sid $session } else { 'Unavailable' })
+            $hardwareVerified = $probe.Verified -and (Test-ONEXTweaksOemHardwareProbe $fresh $boot $session)
+        }
+    }
+    $ready = Get-ONEXTweaksReleaseReadiness $fresh $packages[0] $runtime $components $requiresHardware $restartPending $hardwareVerified
     $result = [pscustomobject]@{ SetupComplete=$false; Status=$ready; Hardware=$hardware; Prerequisites=$components;
         Backend=$runtime.Backend; RtssTask=$runtime.RtssTask; RtssSession=$runtime.RtssSession; OneXConsoleStartup=$runtime.OneXConsoleStartup;
         RestartRequired=$false }
@@ -323,8 +376,8 @@ try {
         $result.Status = if ($result.RestartRequired) { 'Restart required for OEM handoff' } else { 'OEM recovery in progress' }
         return $result
     }
-    if ($Complete -and !$SameBootOnly -and $ready -cin @('PowerAgent hardware readback unavailable','PowerAgent hardware readback temporarily stale') -and
-        $requiresHardware -and $oem -eq 'Installed' -and
+    if ($Complete -and !$SameBootOnly -and $ready -cin @('Waiting for protected PowerAgent hardware readback','Bridge report temporarily stale') -and
+        $requiresHardware -and !$hardwareVerified -and $probeWindowElapsed -and $oem -eq 'Installed' -and
         $runtime.RtssTask -eq 'Ready' -and $runtime.RtssSession -eq 'Running' -and $fresh.Tasks.ContainsKey('ONEXTweaks-OneXConsoleHandoff') -and
         (Test-ONEXTweaksOemGuiForOwner $sid $session) -and $PSCmdlet.ShouldProcess('verified OneXConsole logon task','Prepare restart handoff')) {
         $guard = Get-ONEXTweaksRemainingTask $fresh 'ONEXTweaks-OneXConsoleHandoff'

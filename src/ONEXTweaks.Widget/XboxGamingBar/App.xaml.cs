@@ -770,11 +770,13 @@ namespace XboxGamingBar
             Logger.Info("ONEXTweaks app launched");
             OnexVerify = e.Arguments?.Contains("--onex-verify") == true;
             OnexExercisePower = e.Arguments?.Contains("--onex-exercise-power") == true;
+            bool ipcProbe = e.Arguments == "--onex-ipc-probe" && System.IO.File.Exists(System.IO.Path.Combine(
+                Windows.Storage.ApplicationData.Current.LocalFolder.Path, "onex-widget-ipc-probe.arm"));
             LogVersionTransition("OnLaunched");
 
             // Production is a Game Bar overlay. The imported static UI stores cannot move
             // between two CoreWindow apartments. App-mode stays only for explicit verification.
-            if (!OnexVerify)
+            if (!OnexVerify && !ipcProbe)
             {
                 ShowPostUpdateNotice();
                 string overlayUri = "ms-gamebar://launch/activate/" + Package.Current.Id.FamilyName + "_App_GamingWidget";

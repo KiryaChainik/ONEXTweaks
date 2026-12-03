@@ -5,6 +5,9 @@
     <RestoreSources>https://api.nuget.org/v3/index.json</RestoreSources>
     <OnexWidgetPackageFamily Condition="'$(OnexWidgetPackageFamily)' == ''">ONEXTweaks.Widget_3a23eh8tyg7na</OnexWidgetPackageFamily>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(OnexInstalledDistribution)' == 'true'">
+    <DefineConstants>$(DefineConstants);ONEXTWEAKS_INSTALLED_DISTRIBUTION</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all"/>
     <Reference Include="System.Web.Extensions"/><Reference Include="System.Net.Http"/><Reference Include="System.Management"/>

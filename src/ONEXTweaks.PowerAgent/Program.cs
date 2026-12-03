@@ -14,7 +14,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 
 [assembly: AssemblyVersion("0.29.348.0")]
-[assembly: AssemblyFileVersion("0.29.1110.0")]
+[assembly: AssemblyFileVersion("0.29.1111.0")]
 
 namespace ONEXTweaks.Power
 {
@@ -102,7 +102,6 @@ namespace ONEXTweaks.Power
             }
         }
         private static bool first;
-        private static readonly DateTime InstallerProbeExpiresUtc = DateTime.UtcNow.AddMinutes(4);
         private static DateTime nextInstallerProbeUtc;
         private static int installerProbeSamples;
         private static string InstallerProbePath
@@ -114,24 +113,64 @@ namespace ONEXTweaks.Power
         {
             if (installerProbeSamples == 0) return;
             installerProbeSamples = 0;
-            nextInstallerProbeUtc = DateTime.MinValue;
             try { File.Delete(InstallerProbePath); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
 
-        private static void ReportInstallerHardware(uint session, bool fanAvailable, State state)
+        private static bool InstallerProbeRequested(DateTime now)
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "installer-hardware-probe.request");
+            try
+            {
+                TimeSpan age = now - File.GetLastWriteTimeUtc(path);
+                return age >= TimeSpan.Zero && age <= TimeSpan.FromSeconds(60);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static void SampleInstallerHardware(Hardware hardware, uint session)
         {
             DateTime now = DateTime.UtcNow;
-            if (now >= InstallerProbeExpiresUtc) return;
-            if (!state.available || (!state.canWrite && !fanAvailable))
+            if (now < nextInstallerProbeUtc) return;
+            if (!InstallerProbeRequested(now))
             {
                 ResetInstallerHardwareProbe();
+                nextInstallerProbeUtc = now.AddSeconds(1);
                 return;
             }
-            if (now < nextInstallerProbeUtc) return;
             if (now - nextInstallerProbeUtc > TimeSpan.FromSeconds(10)) ResetInstallerHardwareProbe();
             nextInstallerProbeUtc = now.AddSeconds(5);
+            try
+            {
+                lock (hardware.SyncRoot)
+                {
+                    if (!DesktopAccess.IsActive(session)) return;
+                    State state = hardware.State();
+                    bool fan = false;
+                    if (state.available)
+                    {
+                        try { fan = hardware.InstallerFanAvailable(); }
+                        catch (Exception error) { PowerAgentHealthLog.Record("installer-fan-probe-error", new { session }, error); }
+                    }
+                    if (!DesktopAccess.IsActive(session) || !state.available || (!fan && !state.canWrite))
+                    {
+                        ResetInstallerHardwareProbe();
+                        return;
+                    }
+                    ReportInstallerHardware(session, fan, state);
+                }
+            }
+            catch (Exception error)
+            {
+                ResetInstallerHardwareProbe();
+                PowerAgentHealthLog.Record("installer-probe-error", new { session }, error);
+            }
+        }
+
+        private static void ReportInstallerHardware(uint session, bool fanAvailable, State state)
+        {
             installerProbeSamples = Math.Min(installerProbeSamples + 1, 3);
             PowerAgentHealthLog.Record("installer-probe", new { samples = installerProbeSamples, state.pl1Watts, state.pl2Watts });
             if (installerProbeSamples < 3) return;
@@ -140,7 +179,7 @@ namespace ONEXTweaks.Power
             try
             {
                 using (var process = System.Diagnostics.Process.GetCurrentProcess())
-                    WriteReport(temporary, new { schema = 3, processId = process.Id, ownerSession = session, utc = now.ToString("o"), samples = installerProbeSamples, fan = fanAvailable, tdp = state.available, tdpWritable = state.canWrite });
+                    WriteReport(temporary, new { schema = 3, processId = process.Id, ownerSession = session, utc = DateTime.UtcNow.ToString("o"), samples = installerProbeSamples, fan = fanAvailable, tdp = state.available, tdpWritable = state.canWrite });
                 if (File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
             }
@@ -169,6 +208,7 @@ namespace ONEXTweaks.Power
                     pipe.WaitForConnection();
                     uint session = 0;
                     if (desktop != null && !desktop.Accepts(pipe, out session)) continue;
+                    Action sampleInstallerHardware = () => SampleInstallerHardware(hardware, session);
                     hardware.BeginSession();
                     PowerAgentHealthLog.Record("desktop-channel-open", new { session });
                     string endReason = "closed";
@@ -179,7 +219,7 @@ namespace ONEXTweaks.Power
                         {
                             while (pipe.IsConnected)
                             {
-                                string line = desktop == null ? ReadBoundedLine(reader) : DesktopAccess.ReadWhileActive(reader, session);
+                                string line = desktop == null ? ReadBoundedLine(reader) : DesktopAccess.ReadWhileActive(reader, session, sampleInstallerHardware);
                                 if (line == null) { endReason = "reader-ended"; break; }
                                 if (desktop != null && !DesktopAccess.IsActive(session)) { endReason = "session-inactive"; break; }
                                 Monitor.Enter(hardware.SyncRoot);
@@ -249,10 +289,8 @@ namespace ONEXTweaks.Power
                                             // This request-only marker is never persisted in HomeSettings.
                                             hardware.SetLighting(Program.Json.Deserialize<HomeSettings>(settings),calibrationRaw);
                                         }
-                                        bool fanAvailable;
-                                        var homeState=hardware.HomeState(out fanAvailable);
+                                        var homeState=hardware.HomeState();
                                         var powerState=hardware.State();
-                                        if(desktop!=null&&action=="homeRead")ReportInstallerHardware(session,fanAvailable,powerState);
                                         reply=new{ok=true,home=homeState,state=powerState};writer.WriteLine(Json.Serialize(reply));continue;
                                     }
                                     else if (action == "captureFactoryPower")

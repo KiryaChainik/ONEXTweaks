@@ -42,7 +42,7 @@ Add-Member -InputObject $comTask -MemberType ScriptMethod -Name Stop -Value {
 function Get-ONEXTweaksTaskFolder { 'Owned test folder' }
 function Get-ONEXTweaksComOwnedTask($Plan,$Folder,$Name) {
     Check ($Folder -ceq 'Owned test folder' -and $Name -ceq 'ONEXTweaks-WidgetBridge' -and
-        (Get-ONEXTweaksReleaseTaskDigest $Name) -ceq $Plan.Tasks[$Name].DefinitionSha256) 'Unverified COM task.'
+        (Test-ONEXTweaksTaskDefinition $Plan.Tasks[$Name] (Export-ScheduledTask '\' $Name))) 'Unverified COM task.'
     if ($f.Task) { $comTask }
 }
 function Assert-ONEXTweaksProtectedItem($Path) { Check ($Path.StartsWith($temp) -and (Test-Path -LiteralPath $Path)) 'Unexpected fixture protection check.' }
@@ -145,7 +145,7 @@ try {
     $manifest = [ordered]@{ Schema=1; InstallId=[guid]::NewGuid().ToString(); OwnerSid=$sid; PackageOwned=$true;
         GuideOwned=$false; PackageFullName=$full; PackageFamilyName=$family;
         Files=@(@{Path='WidgetBridge\owned.dll';Sha256=(Get-FileHash -LiteralPath $owned).Hash});
-        Tasks=@(@{Name='ONEXTweaks-WidgetBridge';DefinitionSha256=(Get-ONEXTweaksReleaseTaskDigest 'ONEXTweaks-WidgetBridge')}) }
+        Tasks=@((New-ONEXTweaksReleaseTaskReceipt 'ONEXTweaks-WidgetBridge' (Export-ScheduledTask '\' 'ONEXTweaks-WidgetBridge'))) }
     [IO.File]::WriteAllText($receiptPath,($manifest | ConvertTo-Json -Depth 5))
     $plan = Get-ONEXTweaksUninstallPlan $state $root -OwnerOnly
     Check ($f.TaskReads -eq 0) 'Owner phase accessed privileged scheduler.'

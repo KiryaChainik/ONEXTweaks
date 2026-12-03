@@ -31,7 +31,12 @@ namespace XboxGamingBar.IPC
         private const uint GENERIC_WRITE = 0x40000000;
         private const uint OPEN_EXISTING = 3;
         private const uint FILE_FLAG_OVERLAPPED = 0x40000000;
+        private const uint SECURITY_SQOS_PRESENT = 0x00100000;
+        private const uint SECURITY_IDENTIFICATION = 0x00010000;
         private const int ERROR_PIPE_BUSY = 231;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const int MaxRequestChars = 262144;
+        private const int MaxReplyBytes = 4 * 1024 * 1024;
 
         // P/Invoke declarations
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -50,11 +55,16 @@ namespace XboxGamingBar.IPC
             [MarshalAs(UnmanagedType.LPWStr)] string lpNamedPipeName,
             uint nTimeOut);
 
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetNamedPipeServerProcessId(SafeFileHandle pipe, out uint processId);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+
         private SafeFileHandle _pipeHandle;
         private FileStream _pipeStream;
-        private StreamReader _reader;
-        private StreamWriter _writer;
-        private readonly object _writeLock = new object();
+        private readonly SemaphoreSlim _writeGate = new SemaphoreSlim(1, 1);
         private readonly OnexAsyncRequestWriter _requestWriter;
 
         internal NamedPipeClient(Guid diagnosticOwner) : this()
@@ -107,6 +117,27 @@ namespace XboxGamingBar.IPC
             }
         }
 
+        internal (uint ServerPid, int PipeError, int ProcessError) ProbeServerProcess()
+        {
+            var handle = _pipeHandle;
+            if (!IsConnected || handle == null || handle.IsClosed || handle.IsInvalid)
+                throw new IOException("The widget pipe disconnected before the probe.");
+            const int errorProcedureNotFound = 127;
+            uint serverPid;
+            try
+            {
+                if (!GetNamedPipeServerProcessId(handle, out serverPid))
+                    return (0, Marshal.GetLastWin32Error(), 0);
+            }
+            catch (EntryPointNotFoundException) { return (0, errorProcedureNotFound, 0); }
+            try
+            {
+                using (var process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, serverPid))
+                    return (serverPid, 0, process.IsInvalid ? Marshal.GetLastWin32Error() : 0);
+            }
+            catch (EntryPointNotFoundException) { return (serverPid, 0, errorProcedureNotFound); }
+        }
+
         /// <summary>
         /// Attempts to connect to the helper's named pipe
         /// </summary>
@@ -133,16 +164,16 @@ namespace XboxGamingBar.IPC
                     return false;
                 }
 
-                // Create streams for reading/writing
-                _pipeStream = new FileStream(_pipeHandle, FileAccess.ReadWrite, 4096, true);
-                _reader = new StreamReader(_pipeStream, Encoding.UTF8);
-                _writer = new StreamWriter(_pipeStream, Encoding.UTF8) { AutoFlush = false };
+                // Issue whole frames as cancellable pipe writes, with no pending buffered flush.
+                _pipeStream = new FileStream(_pipeHandle, FileAccess.ReadWrite, 1, true);
 
                 Volatile.Write(ref _connectionOpen, 1);
                 _cancellationTokenSource = new CancellationTokenSource();
 
                 // Start reading messages in background
-                _readerTask = Task.Run(() => ReadMessagesAsync(_cancellationTokenSource.Token));
+                var stream = _pipeStream;
+                var token = _cancellationTokenSource.Token;
+                _readerTask = Task.Run(() => ReadMessagesAsync(stream, token));
 
                 Logger.Info("Connected to helper pipe successfully");
                 Connected?.Invoke(this, EventArgs.Empty);
@@ -172,7 +203,7 @@ namespace XboxGamingBar.IPC
                     0, // No sharing
                     IntPtr.Zero,
                     OPEN_EXISTING,
-                    FILE_FLAG_OVERLAPPED,
+                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                     IntPtr.Zero);
 
                 if (!_pipeHandle.IsInvalid)
@@ -187,7 +218,7 @@ namespace XboxGamingBar.IPC
                 if (error == ERROR_PIPE_BUSY)
                 {
                     // Pipe is busy, wait for it
-                    if (!WaitNamedPipeW(PipeName, (uint)Math.Min(1000, (deadline - DateTime.Now).TotalMilliseconds)))
+                    if (!WaitNamedPipeW(PipeName, (uint)Math.Max(1, Math.Min(1000, (deadline - DateTime.Now).TotalMilliseconds))))
                     {
                         // Timeout waiting for pipe
                         continue;
@@ -216,15 +247,22 @@ namespace XboxGamingBar.IPC
                 return false;
             }
 
+            var connection = expectedHandle ?? _pipeHandle;
             try
             {
-                lock (_writeLock)
+                if (message.Length > MaxRequestChars) return false;
+                using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
                 {
-                    // A request queued before a reconnect must never reach
-                    // the replacement connection or replay an old mutation.
-                    if (expectedHandle != null && !ReferenceEquals(expectedHandle, _pipeHandle)) return false;
-                    _writer.WriteLine(message);
-                    _writer.Flush();
+                    _writeGate.Wait(deadline.Token);
+                    try
+                    {
+                        // A request queued before a reconnect must never reach the replacement stream.
+                        var stream = _pipeStream;
+                        if (stream == null || connection == null || !ReferenceEquals(connection, _pipeHandle) || !IsConnected) return false;
+                        byte[] frame = Encoding.UTF8.GetBytes(message + "\n");
+                        stream.WriteAsync(frame, 0, frame.Length, deadline.Token).GetAwaiter().GetResult();
+                    }
+                    finally { _writeGate.Release(); }
                 }
                 if(message.Contains("OnexWifiConnect"))Logger.Debug("Sent: Wi-Fi connection request (credentials omitted)");
                 else if(message.Contains("OnexBluetoothDisconnect"))Logger.Debug("Sent: Bluetooth disconnect request (device address omitted)");
@@ -234,7 +272,7 @@ namespace XboxGamingBar.IPC
             catch (Exception ex)
             {
                 Logger.Error($"Error sending message to helper: {ex.Message}");
-                if (expectedHandle == null || ReferenceEquals(expectedHandle, _pipeHandle)) HandleDisconnection();
+                if (ReferenceEquals(connection, _pipeHandle)) HandleDisconnection();
                 return false;
             }
         }
@@ -373,13 +411,14 @@ namespace XboxGamingBar.IPC
         /// <summary>
         /// Reads messages from the pipe
         /// </summary>
-        private async Task ReadMessagesAsync(CancellationToken cancellationToken)
+        private async Task ReadMessagesAsync(Stream stream, CancellationToken cancellationToken)
         {
             try
             {
+                var frames = new ReplyReader(stream);
                 while (!cancellationToken.IsCancellationRequested && IsConnected)
                 {
-                    var line = await _reader.ReadLineAsync();
+                    var line = await frames.ReadAsync(cancellationToken).ConfigureAwait(false);
 
                     if (line == null)
                     {
@@ -411,7 +450,7 @@ namespace XboxGamingBar.IPC
                     }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 // Normal cancellation
             }
@@ -421,7 +460,60 @@ namespace XboxGamingBar.IPC
             }
             finally
             {
-                HandleDisconnection();
+                if (ReferenceEquals(stream, _pipeStream)) HandleDisconnection();
+            }
+        }
+
+        // StreamReader.ReadLineAsync allocates the whole line before a length check can run.
+        private sealed class ReplyReader
+        {
+            private readonly Stream stream;
+            private readonly byte[] buffer = new byte[4096];
+            private int offset, end;
+            private bool skipLf, first = true;
+
+            internal ReplyReader(Stream stream) { this.stream = stream; }
+
+            internal async Task<string> ReadAsync(CancellationToken cancellation)
+            {
+                using (var frame = new MemoryStream())
+                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+                {
+                    while (true)
+                    {
+                        if (offset == end)
+                        {
+                            offset = 0;
+                            end = await stream.ReadAsync(buffer, 0, buffer.Length, deadline.Token).ConfigureAwait(false);
+                            if (end == 0) return frame.Length == 0 ? null : Decode(frame);
+                        }
+                        if (skipLf)
+                        {
+                            skipLf = false;
+                            if (buffer[offset] == '\n') { offset++; continue; }
+                        }
+                        int start = offset;
+                        while (offset < end && buffer[offset] != '\n' && buffer[offset] != '\r') offset++;
+                        int count = offset - start;
+                        if (frame.Length + count > MaxReplyBytes) throw new InvalidDataException("Widget reply exceeds limit");
+                        if (offset == end && frame.Length == 0) deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                        frame.Write(buffer, start, count);
+                        if (offset < end)
+                        {
+                            skipLf = buffer[offset++] == '\r';
+                            return Decode(frame);
+                        }
+                    }
+                }
+            }
+
+            private string Decode(MemoryStream frame)
+            {
+                var bytes = frame.GetBuffer();
+                int length = (int)frame.Length;
+                int start = first && length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+                first = false;
+                return Encoding.UTF8.GetString(bytes, start, length - start);
             }
         }
 
@@ -549,13 +641,9 @@ namespace XboxGamingBar.IPC
         /// </summary>
         private void Cleanup()
         {
-            try { _reader?.Dispose(); } catch { }
-            try { _writer?.Dispose(); } catch { }
             try { _pipeStream?.Dispose(); } catch { }
             try { _pipeHandle?.Dispose(); } catch { }
 
-            _reader = null;
-            _writer = null;
             _pipeStream = null;
             _pipeHandle = null;
         }

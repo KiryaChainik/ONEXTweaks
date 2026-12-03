@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 namespace ONEXTweaks.DependencyManager
 {
@@ -9,6 +10,40 @@ namespace ONEXTweaks.DependencyManager
   internal string Id,Name,Purpose,Repository,AssetPattern,Publisher;internal int Major,Minor=-1;
   internal Definition(string id,string name,string purpose,string repo,string asset,string publisher,int major,int minor=-1)
   {Id=id;Name=name;Purpose=purpose;Repository=repo;AssetPattern=asset;Publisher=publisher;Major=major;Minor=minor;}
+ }
+ internal sealed class ReleaseAsset
+ {
+  internal readonly string Name,Url,Digest;
+  internal readonly long Id,Size;
+  internal ReleaseAsset(long id,string name,string url,long size,string digest)
+  {Id=id;Name=name;Url=url;Size=size;Digest=digest;}
+ }
+ internal sealed class OfficialRelease
+ {
+  internal readonly string Tag,Published;
+  internal readonly Version Version;
+  internal readonly ReleaseAsset Asset;
+  internal OfficialRelease(Definition d,string tag,string published,IEnumerable<ReleaseAsset> assets)
+  {
+   Tag=tag;Version=Policy.VersionOf(tag);Published=published;
+   var matches=assets.Where(a=>Policy.AssetAllowed(d,a.Name,a.Url,a.Size)).ToArray();
+   if(matches.Length==1&&matches[0].Id>0&&new Uri(matches[0].Url).AbsolutePath=="/"+d.Repository+"/releases/download/"+tag+"/"+matches[0].Name)
+    Asset=matches[0];
+  }
+  internal ReleaseAsset RequireInstaller()
+  {
+   if(Asset==null)throw new InvalidOperationException("No unique compatible Windows x64 package in this release.");
+   if(!Policy.HasSha256(Asset.Digest))throw new InvalidOperationException("The official release is missing a valid SHA-256 digest.");
+   return Asset;
+  }
+  internal ReleaseAsset ConfirmSelection(string expectedVersion,Row displayed)
+  {
+   var asset=RequireInstaller();
+   if(Tag!=expectedVersion||Tag!=displayed.latest||asset.Id!=displayed.assetId||asset.Name!=displayed.asset||asset.Url!=displayed.url||
+      asset.Size!=displayed.size||!Policy.HasSha256(displayed.digest)||!string.Equals(asset.Digest,displayed.digest,StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("The release changed. Run Check for updates again.");
+   return asset;
+  }
  }
  internal static class Policy
  {
@@ -25,6 +60,7 @@ namespace ONEXTweaks.DependencyManager
    return new Version(int.Parse(m.Groups[1].Value),int.Parse(m.Groups[2].Value),m.Groups[3].Success?int.Parse(m.Groups[3].Value):0,m.Groups[4].Success?int.Parse(m.Groups[4].Value):0);
   }
   internal static bool Compatible(Definition d,Version v)=>v.Major==d.Major&&(d.Minor<0||v.Minor==d.Minor);
+  internal static bool HasSha256(string digest)=>digest!=null&&Regex.IsMatch(digest,@"\Asha256:[0-9a-fA-F]{64}\z",RegexOptions.CultureInvariant);
   internal static bool AssetAllowed(Definition d,string name,string url,long size)
   {
    Uri u;return size>=4096&&size<=150*1024*1024&&Regex.IsMatch(name??"",d.AssetPattern,RegexOptions.CultureInvariant)&&
@@ -46,7 +82,7 @@ namespace ONEXTweaks.DependencyManager
  public sealed class Row
  {
   public string id,name,purpose,current,latest,released,lastChecked,status,detail,source,asset,url,digest,service;
-  public long size;public bool installed,canUpdate,bundled,catalogVerified;
+  public long size,assetId;public bool installed,canUpdate,bundled,catalogVerified;
  }
  public sealed class State
  {

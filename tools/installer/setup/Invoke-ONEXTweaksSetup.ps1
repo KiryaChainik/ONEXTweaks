@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 param(
     [Parameter(Mandatory)][ValidatePattern('^S-1-5-21(?:-[0-9]{1,10}){4}$')][string]$OwnerSid,
-    [ValidateSet('Install','Register','OpenWidget')][string]$Phase = 'Install'
+    [ValidateSet('Install','Register','RegisterPrevious','OpenWidget')][string]$Phase = 'Install',
+    [ValidatePattern('^[A-F0-9]{64}$')][string]$PreviousWidgetHash
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -24,7 +25,7 @@ function Write-SetupLine([string]$Kind, [string]$Message) {
 
 function Write-SetupResult([string]$Status) { Write-SetupLine RESULT ($Status -replace '[\r\n]+',' ') }
 
-function Invoke-DesktopPhase([string]$Action) {
+function Invoke-DesktopPhase([string]$Action, [string]$PreviousHash) {
     if ((Get-ONEXTweaksInteractiveSid) -cne $OwnerSid) { throw 'The signed-in desktop changed during Setup.' }
     $scheduler = New-Object -ComObject Schedule.Service
     $scheduler.Connect()
@@ -41,6 +42,7 @@ function Invoke-DesktopPhase([string]$Action) {
     $process.Path = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
     $process.Arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' +
         $PSCommandPath + '" -Phase ' + $Action + ' -OwnerSid ' + $OwnerSid
+    if ($PreviousHash) { $process.Arguments += ' -PreviousWidgetHash ' + $PreviousHash }
     $process.WorkingDirectory = $PSScriptRoot
     $registered = $folder.RegisterTaskDefinition($name,$task,2,$OwnerSid,$null,3,$null)
     try {
@@ -71,6 +73,15 @@ function Invoke-OwnerPhase {
         return 0
     }
 
+    if ($Phase -ceq 'RegisterPrevious') {
+        $previous = @($metadata.RollbackVariants | Where-Object Sha256 -ceq $PreviousWidgetHash)
+        $installed = Get-AppxPackage -Name 'ONEXTweaks.Widget' -PackageTypeFilter Main
+        if ($previous.Count -ne 1 -or $installed.PackageFullName -cne $previous[0].PackageFullName -or $installed.Status -ne 'Ok') {
+            throw 'The previously verified ONEXTweaks 1110 registration changed before the dependency check.'
+        }
+        $widgetArguments.WidgetPackage = Join-Path $PSScriptRoot $previous[0].File
+        $widgetArguments.WidgetSha256 = $previous[0].Sha256
+    }
     $registration = & $installWidget @widgetArguments -Install -CloseActiveWidget -Confirm:$false
     if ($registration.RestartRequired) { return 3010 }
     if (!$registration.WidgetRegistered -or !$registration.PrerequisitesReady) {
@@ -91,9 +102,11 @@ if ($Phase -ne 'Install') {
 
 $setupOutput = [Console]::OpenStandardOutput()
 $stage = 'Preflight'
-$state = $null
 $upgrading = $false
 $updater = Join-Path $setup 'Update-ONEXTweaksRuntime.ps1'
+$versionedUpdate = [bool]$metadata.PSObject.Properties['RollbackVariants']
+$updateArguments = $runtimeArguments.Clone()
+$updateArguments.OwnerSid = $OwnerSid
 try {
     if ((Get-ONEXTweaksInteractiveSid) -cne $OwnerSid) { throw 'Start Setup from the Windows account that will use ONEXTweaks.' }
     if (@(Get-CimInstance Win32_Processor | Where-Object Architecture -ne 9).Count) { throw 'This package requires x64 Windows hardware.' }
@@ -128,27 +141,64 @@ try {
         }
     }
 
-    $cleanInstallMessage = 'Use the installed ONEXTweaks uninstaller to remove the previous beta, then run this Setup again. See the Uninstall section in the GitHub README.'
-    if ($package -and $package.PackageFullName -cne $metadata.PackageFullName) { throw $cleanInstallMessage }
-    $ownedRelease = Join-Path $state 'owned-release.json'
-    if (Test-Path -LiteralPath $ownedRelease) {
-        Assert-ONEXTweaksProtectedStateDirectory $state
-        Assert-ONEXTweaksProtectedItem $ownedRelease
-        $existingRelease = [IO.File]::ReadAllText($ownedRelease) | ConvertFrom-Json
-        if ($existingRelease.PackageFullName -cne $metadata.PackageFullName) { throw $cleanInstallMessage }
+    $versionUpgrade = $versionedUpdate -and $package.PackageFullName -cin $metadata.RollbackVariants.PackageFullName
+    if ($package -and $package.PackageFullName -cne $metadata.PackageFullName -and !$versionUpgrade) {
+        throw 'A different ONEXTweaks package is installed. This Setup supports a clean installation or updating from its included previous version.'
     }
-
-    if ((Test-Path -LiteralPath (Join-Path $state 'owned-release.json')) -or
-        (Test-Path -LiteralPath (Join-Path $state 'runtime-update-1110.json'))) {
-        $pendingFirstInstall = Test-Path -LiteralPath (Join-Path $state 'fresh-runtime.json')
+    $owned = Test-Path -LiteralPath (Join-Path $state 'owned-release.json')
+    $runtimeUpdatePending = Test-Path -LiteralPath (Join-Path $state 'runtime-update-1110.json')
+    $packageUpdatePending = Test-Path -LiteralPath (Join-Path $state 'widget-update.json')
+    $firstInstallPending = Test-Path -LiteralPath (Join-Path $state 'fresh-runtime.json')
+    if ($versionUpgrade -or $packageUpdatePending) {
+        if (!$versionedUpdate -or !$owned -or !$package -or $runtimeUpdatePending -or $firstInstallPending -or
+            (Test-Path -LiteralPath (Join-Path $state 'upgrade-1109.json'))) {
+            throw 'Finish the previous installation with its signed Setup before updating the widget version.'
+        }
+        $updater = Join-Path $setup 'Update-ONEXTweaksWidgetVersion.ps1'
+        $updateArguments.WidgetPackage = $packageFile
+        $updateArguments.WidgetSha256 = $metadata.WidgetSha256
+        $updateArguments.RollbackWidgets = @(foreach ($variant in $metadata.RollbackVariants) {
+            [pscustomobject]@{Path=(Join-Path $PSScriptRoot $variant.File);Sha256=$variant.Sha256;
+                BlockMapSha256=$variant.BlockMapSha256;PackageFullName=$variant.PackageFullName}
+        })
+        $stage = 'ONEXTweaks update'
+        $updateStatus = & $updater @updateArguments -Action Inspect
+        if ($updateStatus -ceq 'Rolled back') {
+            Write-SetupResult 'The interrupted update was rolled back. Run this Setup again to retry.'
+            exit 1
+        }
+        if ($updateStatus -ceq 'Update required') {
+            Write-SetupLine STEP 'Checking dependencies for the update...'
+            $blockMap = (Get-FileHash -LiteralPath (Join-Path $package.InstallLocation 'AppxBlockMap.xml')).Hash
+            $variant = @($metadata.RollbackVariants | Where-Object BlockMapSha256 -CEQ $blockMap)
+            if ($variant.Count -ne 1) { throw 'The installed 1110 package changed during the update.' }
+            $ownerResult = Invoke-DesktopPhase RegisterPrevious $variant[0].Sha256
+            if ($ownerResult -eq 3010) {
+                Write-SetupResult 'Restart Windows, then run this same Setup to finish installing dependencies.'
+                exit 3010
+            }
+            if ($ownerResult -ne 0) { throw 'Update dependencies failed. See %LOCALAPPDATA%\ONEXTweaks\Setup\setup-entry-last.log.' }
+            Write-SetupLine STEP 'Updating ONEXTweaks while keeping the existing profiles...'
+            $upgrading = $true
+            $updateStatus = & $updater @updateArguments -Action Stage
+        }
+        $upgrading = $updateStatus -ceq 'Staged'
+    } elseif ($owned -or $runtimeUpdatePending -or $firstInstallPending) {
         $stage = 'Installed release inspection'
-        if (!$pendingFirstInstall -and (& $updater @runtimeArguments -OwnerSid $OwnerSid -Action Assess) -ceq 'No update') {
+        if ($firstInstallPending) {
+            $enrollment = Join-Path $state 'desktop-enrollment.json'
+            Assert-ONEXTweaksProtectedStateDirectory $state
+            Assert-ONEXTweaksProtectedItem $enrollment
+            $prepared = [IO.File]::ReadAllText($enrollment) | ConvertFrom-Json
+            if ($prepared.OwnerSid -cne $OwnerSid -or $prepared.PackageFullName -cne $metadata.PackageFullName) {
+                throw 'An earlier first installation must finish with its own signed Setup.'
+            }
+        } elseif ((& $updater @updateArguments -Action Assess) -ceq 'No update') {
             throw 'The existing installation could not be verified for this Windows account.'
         }
         $stage = 'Widget registration and dependencies'
-        if (!$package -or $package.Status -ne 'Ok') {
-            Write-SetupLine STEP 'Restoring the widget registration...'
-        } else { Write-SetupLine STEP 'Checking widget dependencies...' }
+        if (!$package -or $package.Status -ne 'Ok') { Write-SetupLine STEP 'Restoring the widget registration...' }
+        else { Write-SetupLine STEP 'Checking widget dependencies...' }
         $ownerResult = Invoke-DesktopPhase Register
         if ($ownerResult -eq 3010) {
             Write-SetupResult 'Restart Windows, then run this same Setup to finish installing dependencies.'
@@ -158,22 +208,18 @@ try {
         $registered = @(Get-AppxPackage -User $OwnerSid -Name 'ONEXTweaks.Widget' -PackageTypeFilter Main)
         if ($registered.Count -ne 1 -or $registered[0].PackageFullName -cne $metadata.PackageFullName -or
             $registered[0].Status -ne 'Ok') { throw 'Windows did not confirm the widget registration.' }
-        if ($pendingFirstInstall) {
+        if ($firstInstallPending) {
             $stage = 'Interrupted first installation'
             Write-SetupLine STEP 'Resuming the interrupted first installation...'
             $null = & $initialize @runtimeArguments -Confirm:$false
         }
-        $stage = 'Release runtime update'
-        $updateStatus = & $updater @runtimeArguments -OwnerSid $OwnerSid -Action Inspect
-        if ($updateStatus -cin @('Rolled back','Committed')) {
-            Write-SetupLine STEP 'Checking the installation after recovering the previous update...'
-            $updateStatus = & $updater @runtimeArguments -OwnerSid $OwnerSid -Action Inspect
-        }
+        $updateStatus = & $updater @updateArguments -Action Inspect
+        if ($updateStatus -cin @('Rolled back','Committed')) { $updateStatus = & $updater @updateArguments -Action Inspect }
         if ($updateStatus -cnotin @('Current','Update required','Staged')) { throw 'Could not confirm a stable installation after recovery.' }
         if ($updateStatus -ceq 'Update required') {
-            Write-SetupLine STEP 'Repairing or updating ONEXTweaks while keeping your profiles...'
+            Write-SetupLine STEP 'Repairing ONEXTweaks while keeping the existing profiles...'
             $upgrading = $true
-            $updateStatus = & $updater @runtimeArguments -OwnerSid $OwnerSid -Action Stage
+            $updateStatus = & $updater @updateArguments -Action Stage
             if ($updateStatus -cnotin @('Current','Staged')) { throw 'Windows did not confirm the staged runtime.' }
         }
         $upgrading = $updateStatus -ceq 'Staged'
@@ -206,8 +252,7 @@ try {
     $startupTask = if ($startup.Settings.Enabled) { 'ONEXTweaks-Startup' } else { 'ONEXTweaks-WidgetBridge' }
     foreach ($name in $startupTask,'ONEXTweaks-RTSS') {
         $task = Get-ONEXTweaksRemainingTask $plan $name
-        if (!$task) { throw "The required release task is missing: $name" }
-        if (!$task.Settings.Enabled) { throw "The required release task is disabled: $name. Enable it in Task Scheduler and run Setup again." }
+        if (!$task -or !$task.Settings.Enabled) { throw "The required release task is missing or disabled: $name" }
         if ($task.State -notin 'Running','Queued') { Start-ScheduledTask -InputObject $task }
     }
     Write-SetupLine STEP 'Checking the connection between Game Bar and Bridge...'
@@ -223,7 +268,8 @@ try {
         }
         if ($ready.SetupComplete) {
             if ($upgrading) {
-                $null = & $updater @runtimeArguments -OwnerSid $OwnerSid -Action Commit
+                $committed = & $updater @updateArguments -Action Commit
+                if ($committed -cne 'Committed') { throw 'The staged runtime update could not be committed.' }
                 $upgrading = $false
                 Write-SetupResult 'ONEXTweaks was updated. Your profiles were kept.'
             } else { Write-SetupResult 'ONEXTweaks is installed. Open it from the Game Bar widgets menu.' }
@@ -237,8 +283,8 @@ try {
     $recovery = ''
     if ($upgrading) {
         try {
-            if ((& $updater @runtimeArguments -OwnerSid $OwnerSid -Action Rollback) -ceq 'Rolled back') {
-                $recovery = ' The previous runtime was restored.'
+            if ((& $updater @updateArguments -Action Rollback) -ceq 'Rolled back') {
+                $recovery = ' The previous installation was restored.'
             }
         } catch { $recovery = " Run the same Setup to resume recovery. $($_.Exception.Message)" }
     }

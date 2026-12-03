@@ -10,7 +10,8 @@ internal static class WidgetPackageIdentity
         .Single(attribute => attribute.Key == "OnexWidgetPackageFamily").Value
         ?? throw new InvalidDataException("The Bridge build is missing its widget package family.");
 
-    internal static string GameBarWidget => FamilyName + "_App_GamingWidget";
+    internal const string MainApplication = "App";
+    internal static string GameBarWidget => FamilyName + "_" + MainApplication + "_GamingWidget";
     internal static string LocalState => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages", FamilyName, "LocalState");
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -15,7 +16,7 @@ namespace ONEXTweaks.Calibration
         private TaskCompletionSource<Dictionary<string,object>> pending;private int requestId=76000;private bool disposed;
         public async Task ConnectAsync()
         {
-            pipe=new NamedPipeClientStream(".","ONEXTweaks.Widget.v1",PipeDirection.InOut,PipeOptions.Asynchronous);
+            pipe=new NamedPipeClientStream(".","ONEXTweaks.Widget.v1",PipeDirection.InOut,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification);
             await Task.Run(()=>pipe.Connect(10000));reader=new StreamReader(pipe);writer=new StreamWriter(pipe,new UTF8Encoding(false)){AutoFlush=true};
             ReadReplies();
         }
